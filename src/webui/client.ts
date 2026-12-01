@@ -2,7 +2,7 @@
  * 久留美 FX 面板：主菜单（新开局/读档/规则）+ 品种页签 + 行情图 + 权益曲线
  * + 挂单 + 部分平仓 + 银行 + 学习。对 cortico/* 只允许 import type。
  */
-import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
+import type { Disposable, WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 
 interface Position {
   id: number; symbol: string; side: 'long' | 'short'; size: number;
@@ -303,6 +303,13 @@ export default {
           }
         }
 
+        /** 打开抽屉并把 close() 交给内容构建函数；动作按钮先关抽屉再执行，避免弹窗滞留。 */
+        function drawerWithClose(title: string, build: (close: () => void) => HTMLElement): void {
+          let close: () => void = () => {};
+          const d: Disposable = ctx.ui.drawer(title, build(() => close()));
+          close = () => d.dispose();
+        }
+
         // ── 主菜单 ────────────────────────────────────────────────────────
         function renderMenu(m: MenuSnapshot): void {
           bar.replaceChildren();
@@ -314,33 +321,37 @@ export default {
           btns.append(ctx.ui.button('放手一搏（开新游戏）', {
             variant: 'primary',
             onClick: () => {
-              const confirm = el(ctx, 'div', 'kurumi-tut-line',
-                '开新游戏从零开始。已有的自动存档和 3 个手动存档位不会被覆盖；新局要靠自动存档（按设定间隔）或手动存档才算数。确定？');
-              const box = el(ctx, 'div');
-              box.append(confirm);
-              const row = ctx.ui.actions();
-              row.append(
-                ctx.ui.button('确定开新局', { variant: 'primary', onClick: () => { void act({ action: 'newGame' }); } }),
-                ctx.ui.button('再想想', { onClick: () => { /* 关闭抽屉由用户点外部 */ } }),
-              );
-              box.append(row);
-              ctx.ui.drawer('放手一搏', box);
+              drawerWithClose('放手一搏', (close) => {
+                const confirm = el(ctx, 'div', 'kurumi-tut-line',
+                  '开新游戏从零开始。已有的自动存档和 3 个手动存档位不会被覆盖；新局要靠自动存档（按设定间隔）或手动存档才算数。确定？');
+                const box = el(ctx, 'div');
+                box.append(confirm);
+                const row = ctx.ui.actions();
+                row.append(
+                  ctx.ui.button('确定开新局', { variant: 'primary', onClick: () => { close(); void act({ action: 'newGame' }); } }),
+                  ctx.ui.button('再想想', { onClick: () => close() }),
+                );
+                box.append(row);
+                return box;
+              });
             },
           }));
           const loadBtn = ctx.ui.button(m.hasSave ? '再接再厉（读取存档）' : '再接再厉（暂无存档）', {
             onClick: () => {
               if (!m.hasSave) return;
-              const box = el(ctx, 'div', 'kurumi-slot-list');
-              const note = el(ctx, 'div', 'kurumi-tut-line', '自动存档按设定间隔覆盖写入；手动存档位要你在对局里保存过才有内容。');
-              box.append(note);
-              m.saves.forEach((s, i) => {
-                const btn = ctx.ui.button(slotLabel(s, i), {
-                  onClick: () => { void act({ action: 'loadGame', slot: i }); },
+              drawerWithClose('再接再厉 · 选择存档', (close) => {
+                const box = el(ctx, 'div', 'kurumi-slot-list');
+                const note = el(ctx, 'div', 'kurumi-tut-line', '自动存档按设定间隔覆盖写入；手动存档位要你在对局里保存过才有内容。');
+                box.append(note);
+                m.saves.forEach((s, i) => {
+                  const btn = ctx.ui.button(slotLabel(s, i), {
+                    onClick: () => { close(); void act({ action: 'loadGame', slot: i }); },
+                  });
+                  if (!s) btn.disabled = true;
+                  box.append(btn);
                 });
-                if (!s) btn.disabled = true;
-                box.append(btn);
+                return box;
               });
-              ctx.ui.drawer('再接再厉 · 选择存档', box);
             },
           });
           if (!m.hasSave) loadBtn.disabled = true;
@@ -379,21 +390,23 @@ export default {
           const saveBtn = ctx.ui.button(s.savedSlot == null ? '存档（未保存）' : `存档（位 ${s.savedSlot}）`, {
             size: 'sm',
             onClick: () => {
-              const box = el(ctx, 'div', 'kurumi-slot-list');
-              box.append(el(ctx, 'div', 'kurumi-tut-line',
-                s.savedSlot == null
-                  ? '本局还没保存到任何手动存档位。选一个位保存，进度才会作数；自动存档位由系统按间隔覆盖。'
-                  : `本局当前绑定存档位 ${s.savedSlot}；自动存档位按设定间隔自动覆盖，不用手动管。`));
-              for (let i = 1; i <= 3; i++) {
-                const sv = s.saves[i] ?? null;
-                const label = sv
-                  ? `存到存档位 ${i}（覆盖：第 ${sv.day} 天 · 净值 ${money(sv.equity)}）`
-                  : `存到存档位 ${i}（空位）`;
-                box.append(ctx.ui.button(label, {
-                  onClick: () => { void act({ action: 'saveGame', slot: i }); },
-                }));
-              }
-              ctx.ui.drawer('存档 · 选择手动存档位', box);
+              drawerWithClose('存档 · 选择手动存档位', (close) => {
+                const box = el(ctx, 'div', 'kurumi-slot-list');
+                box.append(el(ctx, 'div', 'kurumi-tut-line',
+                  s.savedSlot == null
+                    ? '本局还没保存到任何手动存档位。选一个位保存，进度才会作数；自动存档位由系统按间隔覆盖。'
+                    : `本局当前绑定存档位 ${s.savedSlot}；自动存档位按设定间隔自动覆盖，不用手动管。`));
+                for (let i = 1; i <= 3; i++) {
+                  const sv = s.saves[i] ?? null;
+                  const label = sv
+                    ? `存到存档位 ${i}（覆盖：第 ${sv.day} 天 · 净值 ${money(sv.equity)}）`
+                    : `存到存档位 ${i}（空位）`;
+                  box.append(ctx.ui.button(label, {
+                    onClick: () => { close(); void act({ action: 'saveGame', slot: i }); },
+                  }));
+                }
+                return box;
+              });
             },
           });
           const menuBtn = ctx.ui.button('主菜单', { size: 'sm', onClick: () => { void act({ action: 'toMenu' }); } });
@@ -510,16 +523,21 @@ export default {
             const exitBtn = ctx.ui.button('止盈止损', {
               size: 'sm',
               onClick: () => {
-                const box = el(ctx, 'div');
-                const tpIn = ctx.ui.input({ type: 'number', value: p.tp != null ? String(p.tp) : '', placeholder: '止盈价（留空取消）' });
-                const slIn = ctx.ui.input({ type: 'number', value: p.sl != null ? String(p.sl) : '', placeholder: '止损价（留空取消）' });
-                const row = ctx.ui.actions();
-                row.append(tpIn, slIn);
-                row.append(ctx.ui.button('保存', {
-                  variant: 'primary', onClick: () => { void act({ action: 'setExit', id: p.id, tp: Number(tpIn.value) || null, sl: Number(slIn.value) || null }); },
-                }));
-                box.append(row);
-                ctx.ui.drawer(`#${p.id} 止盈止损`, box);
+                drawerWithClose(`#${p.id} 止盈止损`, (close) => {
+                  const box = el(ctx, 'div');
+                  const tpIn = ctx.ui.input({ type: 'number', value: p.tp != null ? String(p.tp) : '', placeholder: '止盈价（留空取消）' });
+                  const slIn = ctx.ui.input({ type: 'number', value: p.sl != null ? String(p.sl) : '', placeholder: '止损价（留空取消）' });
+                  const row = ctx.ui.actions();
+                  row.append(tpIn, slIn);
+                  row.append(ctx.ui.button('保存', {
+                    variant: 'primary', onClick: () => {
+                      close();
+                      void act({ action: 'setExit', id: p.id, tp: Number(tpIn.value) || null, sl: Number(slIn.value) || null });
+                    },
+                  }));
+                  box.append(row);
+                  return box;
+                });
               },
             });
             const ops = el(ctx, 'span');
