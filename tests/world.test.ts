@@ -51,6 +51,19 @@ describe('KurumiWorld 装配层', () => {
     expect(after.state.hasSave).toBe(true); // 开局即自动存档
   });
 
+  it('对局中回主菜单可再返回，菜单期间对局挂起', async () => {
+    const w = ctx.world;
+    const invoke = (action: string, extra: Record<string, unknown> = {}) =>
+      (w as unknown as { handleInvoke(panel: string, m: string, a: unknown[]): Promise<unknown> })
+        .handleInvoke('game', 'action', [{ action, ...extra }]);
+    await invoke('newGame');
+    const menu = (await invoke('toMenu')) as { state: { screen: string; hasActive: boolean } };
+    expect(menu.state.screen).toBe('menu');
+    expect(menu.state.hasActive).toBe(true); // 对局还在
+    const resumed = (await invoke('resume')) as { state: { screen: string } };
+    expect(resumed.state.screen).toBe('game');
+  });
+
   it('快照含多品种、点差与权益曲线', async () => {
     const w = ctx.world;
     const snap = (await (w as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })

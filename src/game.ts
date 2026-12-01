@@ -9,6 +9,8 @@ import { Market, Rng, SYMBOLS, symbolDef } from './market.ts';
 
 export type Speed = 0 | 1 | 2 | 5;
 export type Phase = 'running' | 'won' | 'over';
+/** 游戏怎么结束的：连续负资产破产 / 贷款逾期破产 / 达标后主动收手。 */
+export type OverReason = 'negative' | 'loan' | 'finished' | null;
 
 export interface Loan {
   id: number;
@@ -198,6 +200,8 @@ export class Game {
   private nextBankEventId = 1;
   private newsList: NewsAnnouncement[] = [];
   private wonKeptPlaying = false;
+  /** 结束原因：破产或主动收手，面板结算卡按它显示。 */
+  private overReason: OverReason = null;
   /** 权益曲线：每天收盘记一次。 */
   equityHistory: Array<{ day: number; equity: number }> = [];
 
@@ -443,8 +447,8 @@ export class Game {
     const prices = this.prices();
     const { fills, rejected } = this.account.fillOrders(prices, String(this.day));
 
-    // 结算：隔夜利息 → 止盈止损 → 追缴强平 → 通关。
-    const outcome = this.account.settle(prices, this.swapFor);
+    // 结算：隔夜利息（当日刚成交的仓位不计）→ 止盈止损 → 追缴强平 → 通关。
+    const outcome = this.account.settle(prices, this.swapFor, String(this.day));
     outcome.fills = fills;
     outcome.rejected = rejected;
 
@@ -488,8 +492,10 @@ export class Game {
 
     // 破产优先：同一天既达标又破产时按破产处理，不弹通关选择。
     const won = outcome.won && bankruptReason === null && !this.wonKeptPlaying && this.phase === 'running';
-    if (bankruptReason) this.phase = 'over';
-    else if (won && !this.wonKeptPlaying && this.phase === 'running') {
+    if (bankruptReason) {
+      this.phase = 'over';
+      this.overReason = bankruptReason;
+    } else if (won && !this.wonKeptPlaying && this.phase === 'running') {
       this.phase = 'won'; // 停在这里等玩家选结束还是继续
     }
 
@@ -505,6 +511,7 @@ export class Game {
 
   finish(): void {
     this.phase = 'over';
+    this.overReason = 'finished';
   }
 
   continueAfterWin(): void {
@@ -549,6 +556,7 @@ export class Game {
       equityHistory: this.equityHistory.map((p) => ({ ...p })),
       price: this.prices().usdjpy?.mid ?? 0,
       wonKeptPlaying: this.wonKeptPlaying,
+      overReason: this.overReason,
     };
   }
 
@@ -573,6 +581,7 @@ export class Game {
       bankEvents: this.bankEvents,
       newsList: this.newsList,
       wonKeptPlaying: this.wonKeptPlaying,
+      overReason: this.overReason,
       equityHistory: this.equityHistory,
       market: this.market.save(),
       account: this.account.save(),
@@ -588,7 +597,7 @@ export class Game {
       nextForecastId: number; nextNewsId: number; nextBankEventId: number;
       chance: number; abilities: Array<[AbilityId, number]>;
       forecasts: Forecast[]; bankEvents: BankEvent[]; newsList: NewsAnnouncement[];
-      wonKeptPlaying: boolean; equityHistory: Array<{ day: number; equity: number }>;
+      wonKeptPlaying: boolean; overReason: OverReason; equityHistory: Array<{ day: number; equity: number }>;
       market: ReturnType<Market['save']>; account: ReturnType<Account['save']>;
       rng: number | null;
     };
@@ -599,7 +608,7 @@ export class Game {
       nextForecastId: number; nextNewsId: number; nextBankEventId: number;
       chance: number; abilities: Map<AbilityId, number>;
       forecasts: Forecast[]; bankEvents: BankEvent[]; newsList: NewsAnnouncement[];
-      wonKeptPlaying: boolean; rng: Rng;
+      wonKeptPlaying: boolean; overReason: OverReason; rng: Rng;
     };
     g.day = d.day;
     g.phase = d.phase;
@@ -616,6 +625,7 @@ export class Game {
     w.bankEvents = d.bankEvents;
     w.newsList = d.newsList;
     w.wonKeptPlaying = d.wonKeptPlaying;
+    w.overReason = d.overReason ?? null; // 旧存档兼容
     g.equityHistory = d.equityHistory;
     g.market = Market.restore(d.market);
     g.account.restore(d.account);
@@ -642,4 +652,5 @@ export interface GameState {
   equityHistory: Array<{ day: number; equity: number }>;
   price: number;
   wonKeptPlaying: boolean;
+  overReason: OverReason;
 }

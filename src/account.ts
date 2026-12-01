@@ -189,11 +189,14 @@ export class Account {
   // ── 挂单 ────────────────────────────────────────────────────────────────
   /** 挂单：限价（优于现价成交）或止损（突破现价成交）。 */
   placeOrder(symbol: string, side: Side, kind: OrderKind, size: number, leverage: number, price: number, at: string): PendingOrder {
-    symbolDef(symbol);
+    symbolDef(symbol); // 校验品种存在
     if (kind !== 'limit' && kind !== 'stop') throw new Error('挂单类型只能是 limit 或 stop。');
+    if (side !== 'long' && side !== 'short') throw new Error('方向只能是 long 或 short。');
+    if (!Number.isFinite(size) || size <= 0) throw new Error('仓位必须是正数。');
+    if (!Number.isFinite(leverage) || leverage < 1 || leverage > this.opts.maxLeverage) {
+      throw new Error(`杠杆必须在 1 到 ${this.opts.maxLeverage} 之间。`);
+    }
     if (!Number.isFinite(price) || price <= 0) throw new Error('挂单价格必须是正数。');
-    const mid = 0; // 价格合理性由调用方传入当前价后校验，这里只查数值。
-    void mid;
     const order: PendingOrder = { id: this.nextOrderId++, symbol, side, size, leverage, kind, price, createdAt: at };
     this.orders.push(order);
     return order;
@@ -243,13 +246,15 @@ export class Account {
   }
 
   /**
-   * 每根 K 线推进后结算：隔夜利息 → 止盈止损 → 挂单撮合 → 追缴强平 → 通关判定。
+   * 每根 K 线推进后结算：隔夜利息 → 止盈止损 → 追缴强平 → 通关判定。
    * swapFor(symbol, side) 返回该品种该方向的每日隔夜利息比例。
+   * todayKey：今天的日键（与 Position.openedAt 同源）。当天刚成交的仓位不计当日 swap。
    */
-  settle(prices: Prices, swapFor: (symbol: string, side: Side) => number): TickOutcome {
+  settle(prices: Prices, swapFor: (symbol: string, side: Side) => number, todayKey?: string): TickOutcome {
     // 隔夜利息：按名义仓位（开仓价 × 数量）计。
     const swaps: TickOutcome['swaps'] = [];
     for (const p of this.positions) {
+      if (todayKey !== undefined && p.openedAt === todayKey) continue; // 今天刚开的仓，还没隔夜
       const amount = p.size * p.openPrice * swapFor(p.symbol, p.side);
       if (amount !== 0) {
         this.cash += amount;

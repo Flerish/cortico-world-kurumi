@@ -22,7 +22,7 @@ interface BankEventView {
   desc: string; issuedDay: number; untilDay: number;
 }
 interface NewsView { id: number; symbol: string; title: string; day: number; magnitude: number; label: string }
-interface AbilityView { id: string; level: number; title: string; desc: string }
+interface AbilityView { id: string; level: number; title: string; desc: string; maxLevel: number; baseCost: number }
 interface SymbolView {
   id: string; label: string; price: number; buy: number; sell: number;
   spreadRate: number; swapLong: number; swapShort: number; regime: string;
@@ -35,12 +35,13 @@ interface Snapshot {
   forecasts: Forecast[]; bankEvents: BankEventView[]; news: NewsView[];
   equityHistory: Array<{ day: number; equity: number }>;
   price: number; wonKeptPlaying: boolean;
+  overReason: 'negative' | 'loan' | 'finished' | null;
   symbols: SymbolView[];
   candlesBy: Record<string, Array<{ open: number; high: number; low: number; close: number }>>;
   goal: number; loanLimit: number; loanTerm: number; loanRate: number; minLoanRate: number;
   credibility: number; bankruptLimit: number; dayIntervalMs: number; hasSave: boolean;
 }
-interface MenuSnapshot { screen: 'menu'; hasSave: boolean }
+interface MenuSnapshot { screen: 'menu'; hasSave: boolean; hasActive: boolean }
 type SnapshotOrMenu = Snapshot | MenuSnapshot;
 interface ActionResult { ok?: boolean; message?: string; state?: SnapshotOrMenu }
 
@@ -314,6 +315,9 @@ export default {
           });
           if (!m.hasSave) loadBtn.disabled = true;
           btns.append(loadBtn);
+          if (m.hasActive) {
+            btns.append(ctx.ui.button('返回对局', { onClick: () => { void act({ action: 'resume' }); } }));
+          }
           btns.append(ctx.ui.button('规则详情', { onClick: () => showRules(ctx) }));
           menu.append(btns);
           body.append(menu);
@@ -568,14 +572,12 @@ export default {
           const card = ctx.ui.sheet({ title: '学习', en: 'Study', desc: `事件当前可信度 ${(s.credibility * 100).toFixed(0)}% · 花钱提升能力，永久生效` });
           const table = ctx.ui.table({ head: ['能力', '等级', '下一级花费', '效果', '操作'] });
           for (const a of s.abilities) {
-            const max = a.id === 'credibility' ? 6 : a.id === 'loanLimit' ? 10 : a.id === 'loanTerm' ? 7 : a.id === 'interest' ? 8 : 5;
-            const cost = a.id === 'credibility' ? 200000 : a.id === 'loanLimit' ? 300000 : a.id === 'loanTerm' ? 400000 : a.id === 'interest' ? 350000 : 500000;
             const btn = ctx.ui.button('学习', {
               size: 'sm',
               onClick: () => { void act({ action: 'learn', ability: a.id }); },
             });
-            if (a.level >= max) btn.disabled = true;
-            table.addRow([a.title, `${a.level} / ${max}`, a.level >= max ? '已满级' : money(cost * (a.level + 1)), a.desc, btn]);
+            if (a.level >= a.maxLevel) btn.disabled = true;
+            table.addRow([a.title, `${a.level} / ${a.maxLevel}`, a.level >= a.maxLevel ? '已满级' : money(a.baseCost * (a.level + 1)), a.desc, btn]);
           }
           card.body.append(table.el);
           body.append(card.el);
@@ -596,10 +598,14 @@ export default {
             return;
           }
           if (s.phase === 'over') {
+            const equity = s.cash + s.positions.reduce((sum, p) => sum + pnlOf(s, p), 0);
+            const title = s.overReason === 'finished' ? '收手 · 游戏结束'
+              : s.overReason === 'loan' ? '贷款逾期 · 破产'
+              : s.overReason === 'negative' ? '连续负资产 · 破产'
+              : '游戏结束';
             const card = ctx.ui.sheet({
-              title: s.loan ? '贷款逾期 · 破产' : '破产 · 游戏结束',
-              en: 'Game over',
-              desc: `第 ${s.day} 天结束。净值 ${money(s.cash)}。`,
+              title, en: 'Game over',
+              desc: `第 ${s.day} 天结束。最终净值 ${money(equity)}。`,
             });
             card.body.append(ctx.ui.button('回主菜单', {
               variant: 'primary', onClick: () => { void act({ action: 'toMenu' }); },

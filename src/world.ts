@@ -156,6 +156,8 @@ export class KurumiWorld implements World {
   private host: WorldHost | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly sockets = new Set<WorldStreamSocket>();
+  /** 面板是否停在主菜单（游戏可以同时在后台挂着）。 */
+  private menuMode = true;
 
   constructor(private readonly opts: KurumiWorldOptions) {}
 
@@ -196,6 +198,7 @@ export class KurumiWorld implements World {
     try {
       const raw = readFileSync(this.savePath(), 'utf8');
       this.game = Game.deserialize(raw, this.gameOptions());
+      this.menuMode = false;
       this.restartTimer();
       this.broadcast();
       return { ok: true, message: `已读取存档：第 ${this.game.day} 天，净值 ${this.equity().toFixed(2)}。` };
@@ -207,6 +210,7 @@ export class KurumiWorld implements World {
   private newGame(): { ok: boolean; message: string } {
     const seed = (Date.now() % 1_000_000) | 1;
     this.game = new Game({ ...this.gameOptions(), seed });
+    this.menuMode = false;
     this.restartTimer();
     this.broadcast();
     return { ok: true, message: `新开局：起始资金 ${this.game.opts.startCash}，目标 ${this.game.opts.targetEquity}。已自动存档。` };
@@ -300,10 +304,11 @@ export class KurumiWorld implements World {
   /** 推进一步行情并结算，按结果投递事件、自动存档、广播面板。 */
   private async advance(): Promise<void> {
     if (!this.game) return;
+    if (this.game.isOver || this.game.phase === 'won') return; // 结束/待选择的局面不推进
     const outcome = this.game.advanceDay(nowIso(this.opts.timezone));
     await this.emitDay(outcome);
     this.persist();
-    if (this.game.isOver || this.game.phase === 'won') this.restartTimer();
+    if (this.game.isOver || this.game.phase !== 'running') this.restartTimer();
   }
 
   /** 把一天的结果推给事件流和面板。 */
@@ -374,6 +379,14 @@ export class KurumiWorld implements World {
       return { ...r, state: this.panelSnapshot() };
     }
     if (action === 'toMenu') {
+      this.menuMode = true;
+      // 主菜单期间对局挂起不推进，返回对局时按原速恢复。
+      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      this.broadcast();
+      return { ok: true, state: this.panelSnapshot() };
+    }
+    if (action === 'resume') {
+      this.menuMode = false;
       this.restartTimer();
       this.broadcast();
       return { ok: true, state: this.panelSnapshot() };
@@ -482,8 +495,9 @@ export class KurumiWorld implements World {
 
   /** 面板视图：主菜单或完整游戏状态。 */
   private panelSnapshot(): unknown {
-    if (!this.game) {
-      return { screen: 'menu' as const, hasSave: this.hasSave() };
+    if (!this.game || this.menuMode) {
+      const hasActive = this.game !== null && !this.game.isOver;
+      return { screen: 'menu' as const, hasSave: this.hasSave(), hasActive };
     }
     const g = this.game;
     const s = g.snapshot;
@@ -504,11 +518,16 @@ export class KurumiWorld implements World {
       candlesBy: Object.fromEntries(
         g.market.all().map((m) => [m.def.id, m.history.slice(-60).map((c) => ({ open: c.open, high: c.high, low: c.low, close: c.close }))]),
       ),
-      abilities: s.abilities.map((a) => ({
-        ...a,
-        title: ABILITIES.find((d) => d.id === a.id)?.title ?? a.id,
-        desc: ABILITIES.find((d) => d.id === a.id)?.desc ?? '',
-      })),
+      abilities: s.abilities.map((a) => {
+        const def = ABILITIES.find((d) => d.id === a.id);
+        return {
+          ...a,
+          title: def?.title ?? a.id,
+          desc: def?.desc ?? '',
+          maxLevel: def?.maxLevel ?? 0,
+          baseCost: def?.baseCost ?? 0,
+        };
+      }),
       goal: this.opts.cfg.targetEquity,
       loanLimit: g.loanLimit,
       loanTerm: g.loanTerm,

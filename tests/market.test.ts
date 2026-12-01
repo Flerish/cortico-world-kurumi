@@ -55,6 +55,19 @@ describe('Market 行情引擎', () => {
     expect(a2.close / gapped.close).toBeCloseTo(b2.close / normal.close, 10);
   });
 
+  it('peek 推演包含待生效跳空（预告不漏新闻冲击）', () => {
+    const m = new SymbolMarket(symbolDef('usdjpy'), 21);
+    m.tick('');
+    m.injectGap(0.05); // 注入后未消费就 peek
+    const future = m.peek(1);
+    const noGap = new SymbolMarket(symbolDef('usdjpy'), 21);
+    noGap.tick('');
+    const plain = noGap.peek(1);
+    expect(future[0]!.close).toBeGreaterThan(plain[0]!.close * 1.04);
+    // peek 后真实行情未受影响
+    expect(m.price).toBe(noGap.price);
+  });
+
   it('save/restore 恢复后续走势一致（含待消费跳空）', () => {
     const a = new SymbolMarket(symbolDef('usdjpy'), 11);
     for (let i = 0; i < 10; i++) a.tick('');

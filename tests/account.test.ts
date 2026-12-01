@@ -121,6 +121,23 @@ describe('Account 账户引擎', () => {
     void p;
   });
 
+  it('当日刚成交的仓位不计当日隔夜利息', () => {
+    const a = new Account(opts);
+    a.open('usdjpy', 'long', 10, 5, prices(100).usdjpy!.buy, 'd1'); // 今天开的
+    const out = a.settle(prices(100), () => -0.001, 'd1');
+    expect(out.swaps.length).toBe(0);
+    const out2 = a.settle(prices(100), () => -0.001, 'd2'); // 隔了一天才收
+    expect(out2.swaps.length).toBe(1);
+  });
+
+  it('挂单下单即校验杠杆与仓位', () => {
+    const a = new Account(opts);
+    expect(() => a.placeOrder('usdjpy', 'long', 'limit', 10, 999, 100, 'd0')).toThrow(/杠杆/);
+    expect(() => a.placeOrder('usdjpy', 'long', 'limit', 0, 5, 100, 'd0')).toThrow(/仓位/);
+    expect(() => a.placeOrder('usdjpy', 'sideways' as 'long', 'limit', 1, 5, 100, 'd0')).toThrow(/方向/);
+    expect(a.orders.length).toBe(0);
+  });
+
   it('深亏触发强平', () => {
     const a = new Account(opts);
     a.open('usdjpy', 'long', 100, 25, prices(100).usdjpy!.buy, 'd0');

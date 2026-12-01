@@ -199,4 +199,24 @@ describe('Game 游戏状态机', () => {
     c.advanceDay('t');
     expect(g2.market.get('usdjpy').price).toBeGreaterThan(c.market.get('usdjpy').price);
   });
+
+  it('挂单成交当日不计隔夜利息，隔日才计', () => {
+    const g = new Game(opts(), never);
+    g.placeOrder('usdjpy', 'long', 'limit', 10, 5, 1000); // 高价限价买单，现价即触发
+    const o1 = g.advanceDay('t');
+    expect(o1.outcome.fills.length).toBe(1);
+    expect(o1.outcome.swaps.length).toBe(0); // 成交当天不收
+    const o2 = g.advanceDay('t');
+    expect(o2.outcome.swaps.length).toBe(1); // 过夜后收
+  });
+
+  it('结束原因可区分：主动收手 vs 破产', () => {
+    const g = new Game(opts(), never);
+    g.finish();
+    expect(g.snapshot.overReason).toBe('finished');
+    const g2 = new Game(opts({ startCash: -1, bankruptDays: 1 }), never);
+    g2.advanceDay('t');
+    expect(g2.snapshot.phase).toBe('over');
+    expect(g2.snapshot.overReason).toBe('negative');
+  });
 });

@@ -171,6 +171,7 @@ export class SymbolMarket {
     c.trendDir = this.trendDir;
     c.regimeDays = this.regimeDays;
     c.candles = this.candles.map((x) => ({ ...x }));
+    (c as unknown as { gap: number }).gap = this.gap; // 待生效跳空也要进推演，否则预告漏掉新闻冲击
     return c;
   }
 
