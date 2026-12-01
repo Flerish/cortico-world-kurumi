@@ -70,64 +70,186 @@ function slotLabel(s: SlotMeta | null, index: number): string {
   return `${name}：第 ${s.day} 天 · 净值 ${money(s.equity)}${when}`;
 }
 
-/** 迷你 K 线图：内联 SVG 画最近 n 根，涨红跌绿（A 股习惯）。 */
-function candleChart(candles: Snapshot['candlesBy'][string]): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 600 180');
-  svg.setAttribute('preserveAspectRatio', 'none');
+// ── SVG 图表基元（蜡烛图与权益曲线共用） ──────────────────────────────
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const CHART_W = 760;
+const CHART_H = 240;
+const AXIS_COLOR = 'var(--color-border-tertiary, #d4d4d4)';
+const LABEL_COLOR = 'var(--color-text-secondary, #8a8a8a)';
+/** 红涨绿跌（A 股习惯）。 */
+const UP_COLOR = '#c0392b';
+const DOWN_COLOR = '#1e8449';
+
+/** 统一画布：等比缩放（不再用 none 拉伸，文字与描边不会变形）。 */
+function svgBase(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${CHART_W} ${CHART_H}`);
+  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   svg.style.width = '100%';
-  svg.style.height = '180px';
+  svg.style.height = 'auto';
+  svg.style.display = 'block';
+  return svg;
+}
+
+function svgChild(svg: SVGSVGElement, tag: 'line' | 'rect' | 'text' | 'polyline' | 'path'): SVGElement {
+  const n = document.createElementNS(SVG_NS, tag);
+  svg.append(n);
+  return n;
+}
+
+/** 价格图坐标系统：8% 上下留白防顶格；平盘时用微小量程兜底不塌线。 */
+function priceScale(hi: number, lo: number): {
+  y: (v: number) => number;
+  vAt: (py: number) => number;
+  padL: number; padTop: number; plotW: number; plotH: number; plotBottom: number;
+} {
+  const padL = 12, padR = 72, padTop = 16, padB = 16;
+  const plotW = CHART_W - padL - padR;
+  const plotH = CHART_H - padTop - padB;
+  const raw = hi - lo;
+  const pad = raw > 0 ? raw * 0.08 : Math.max(Math.abs(hi) * 0.002, 1e-6);
+  const top = hi + pad, bot = lo - pad;
+  return {
+    y: (v: number) => padTop + (1 - (v - bot) / (top - bot)) * plotH,
+    vAt: (py: number) => bot + (1 - (py - padTop) / plotH) * (top - bot),
+    padL, padTop, plotW, plotH, plotBottom: padTop + plotH,
+  };
+}
+
+/** 三档虚线网格 + 右侧价格标签；skipY 附近的标签省略，让位给最新价标签。 */
+function drawGrid(
+  svg: SVGSVGElement,
+  scale: ReturnType<typeof priceScale>,
+  fmt: (v: number) => string,
+  skipY?: number,
+): void {
+  const { y, vAt, padL, padTop, plotW, plotH, plotBottom } = scale;
+  for (const gy of [padTop, padTop + plotH / 2, plotBottom]) {
+    const ln = svgChild(svg, 'line');
+    ln.setAttribute('x1', String(padL));
+    ln.setAttribute('x2', String(padL + plotW));
+    ln.setAttribute('y1', gy.toFixed(1));
+    ln.setAttribute('y2', gy.toFixed(1));
+    ln.setAttribute('stroke', AXIS_COLOR);
+    ln.setAttribute('stroke-width', '1');
+    ln.setAttribute('stroke-dasharray', '3 4');
+    if (skipY != null && Math.abs(gy - skipY) < 11) continue; // 位置让给最新价标签
+    const t = svgChild(svg, 'text');
+    t.setAttribute('x', String(padL + plotW + 6));
+    t.setAttribute('y', (gy + 4).toFixed(1));
+    t.setAttribute('fill', LABEL_COLOR);
+    t.setAttribute('font-size', '11');
+    t.textContent = fmt(vAt(gy));
+  }
+}
+
+/** 最新价参考线 + 右侧加色标签。 */
+function lastPriceMark(
+  svg: SVGSVGElement, padL: number, plotW: number,
+  yv: number, text: string, color: string,
+): void {
+  const ln = svgChild(svg, 'line');
+  ln.setAttribute('x1', String(padL));
+  ln.setAttribute('x2', String(padL + plotW));
+  ln.setAttribute('y1', yv.toFixed(1));
+  ln.setAttribute('y2', yv.toFixed(1));
+  ln.setAttribute('stroke', color);
+  ln.setAttribute('stroke-width', '1');
+  ln.setAttribute('stroke-dasharray', '5 3');
+  ln.setAttribute('opacity', '0.7');
+  const t = svgChild(svg, 'text');
+  t.setAttribute('x', String(padL + plotW + 6));
+  t.setAttribute('y', (yv + 4).toFixed(1));
+  t.setAttribute('fill', color);
+  t.setAttribute('font-size', '11');
+  t.setAttribute('font-weight', '600');
+  t.textContent = text;
+}
+
+/**
+ * K 线图：最近 40 根，红涨绿跌。
+ * 影线用细矩形而非描边（等比画布下不再变形）；有网格价格轴与最新价虚线；平盘不会塌线。
+ */
+function candleChart(candles: Snapshot['candlesBy'][string]): SVGSVGElement {
+  const svg = svgBase();
   const list = candles.slice(-40);
   if (!list.length) return svg;
-  const max = Math.max(...list.map((c) => c.high));
-  const min = Math.min(...list.map((c) => c.low));
-  const span = max - min || 1;
-  const w = 600 / list.length;
-  const y = (v: number) => 170 - ((v - min) / span) * 160;
+  const hi = Math.max(...list.map((c) => c.high));
+  const lo = Math.min(...list.map((c) => c.low));
+  const last = list[list.length - 1]!;
+  const prev = list.length > 1 ? list[list.length - 2]! : last;
+  const lastColor = last.close >= prev.close ? UP_COLOR : DOWN_COLOR;
+  const scale = priceScale(hi, lo);
+  const { y, padL, plotW } = scale;
+  const lastY = y(last.close);
+  drawGrid(svg, scale, px, lastY);
+  lastPriceMark(svg, padL, plotW, lastY, px(last.close), lastColor);
+
+  // 左上角最新价与日内涨跌幅角标
+  const pct = prev.close !== 0 ? ((last.close - prev.close) / prev.close) * 100 : 0;
+  const tag = svgChild(svg, 'text');
+  tag.setAttribute('x', String(padL + 2));
+  tag.setAttribute('y', '13');
+  tag.setAttribute('fill', lastColor);
+  tag.setAttribute('font-size', '12');
+  tag.setAttribute('font-weight', '600');
+  tag.textContent = `${px(last.close)}  ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+
+  // K 线主体
+  const n = list.length;
+  const w = plotW / n;
+  const bodyW = Math.max(2, Math.min(14, w * 0.62));
   list.forEach((c, i) => {
-    const x = i * w + w / 2;
-    const up = c.close >= c.open;
-    const color = up ? '#c0392b' : '#1e8449';
-    const line = document.createElementNS(ns, 'line');
-    line.setAttribute('x1', String(x)); line.setAttribute('x2', String(x));
-    line.setAttribute('y1', String(y(c.high))); line.setAttribute('y2', String(y(c.low)));
-    line.setAttribute('stroke', color); line.setAttribute('stroke-width', '1');
-    svg.append(line);
-    const body = document.createElementNS(ns, 'rect');
+    const cx = padL + i * w + w / 2;
+    const color = c.close >= c.open ? UP_COLOR : DOWN_COLOR;
+    const yh = y(c.high);
+    const yl = y(c.low);
+    const wick = svgChild(svg, 'rect'); // 影线：细矩形，等比缩放下不变形
+    wick.setAttribute('x', (cx - 0.75).toFixed(1));
+    wick.setAttribute('y', Math.min(yh, yl).toFixed(1));
+    wick.setAttribute('width', '1.5');
+    wick.setAttribute('height', Math.max(1, Math.abs(yh - yl)).toFixed(1));
+    wick.setAttribute('fill', color);
+    wick.setAttribute('opacity', '0.85');
     const top = Math.min(y(c.open), y(c.close));
-    body.setAttribute('x', String(x - w * 0.3));
-    body.setAttribute('y', String(top));
-    body.setAttribute('width', String(Math.max(2, w * 0.6)));
-    body.setAttribute('height', String(Math.max(1.5, Math.abs(y(c.open) - y(c.close)))));
+    const body = svgChild(svg, 'rect');
+    body.setAttribute('x', (cx - bodyW / 2).toFixed(1));
+    body.setAttribute('y', top.toFixed(1));
+    body.setAttribute('width', bodyW.toFixed(1));
+    body.setAttribute('height', Math.max(1.6, Math.abs(y(c.open) - y(c.close))).toFixed(1));
+    body.setAttribute('rx', '1');
     body.setAttribute('fill', color);
-    svg.append(body);
   });
   return svg;
 }
 
-/** 权益曲线：内联 SVG 折线，正负分色填充。 */
+/** 权益曲线：折线 + 同色淡填充，网格与最新净值参考线与蜡烛图同款。 */
 function equityChart(history: Snapshot['equityHistory']): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 600 180');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.style.width = '100%';
-  svg.style.height = '180px';
+  const svg = svgBase();
   const list = history.slice(-60);
   if (list.length < 2) return svg;
   const values = list.map((p) => p.equity);
-  const max = Math.max(...values);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const x = (i: number) => (i / (list.length - 1)) * 600;
-  const y = (v: number) => 170 - ((v - min) / span) * 160;
-  const poly = document.createElementNS(ns, 'polyline');
-  poly.setAttribute('points', values.map((v, i) => `${x(i)},${y(v)}`).join(' '));
+  const hi = Math.max(...values, 0);
+  const lo = Math.min(...values, 0);
+  const last = values[values.length - 1]!;
+  const color = last >= values[0]! ? UP_COLOR : DOWN_COLOR;
+  const scale = priceScale(hi, lo);
+  const { y, padL, plotW, plotBottom } = scale;
+  const fy = y(last);
+  drawGrid(svg, scale, money, fy);
+  lastPriceMark(svg, padL, plotW, fy, money(last), color);
+  const x = (i: number) => padL + (i / (list.length - 1)) * plotW;
+  const area = svgChild(svg, 'path');
+  const linePts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  area.setAttribute('d', `M ${linePts.join(' L ')} L ${(padL + plotW).toFixed(1)},${plotBottom.toFixed(1)} L ${padL},${plotBottom.toFixed(1)} Z`);
+  area.setAttribute('fill', color);
+  area.setAttribute('fill-opacity', '0.1');
+  const poly = svgChild(svg, 'polyline');
+  poly.setAttribute('points', linePts.join(' '));
   poly.setAttribute('fill', 'none');
-  poly.setAttribute('stroke', values[values.length - 1]! >= values[0]! ? '#c0392b' : '#1e8449');
+  poly.setAttribute('stroke', color);
   poly.setAttribute('stroke-width', '2');
-  svg.append(poly);
+  poly.setAttribute('stroke-linejoin', 'round');
   return svg;
 }
 
