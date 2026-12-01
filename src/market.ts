@@ -67,4 +67,22 @@ export class Market {
   recent(n: number): Candle[] {
     return this.candles.slice(-Math.max(1, n));
   }
+
+  /**
+   * 预看未来 n 根 K 线：复制当前随机状态推演，不改真实行情。
+   * 事件预告用它在发出时就知道未来方向，才能按可信度决定如实或反说。
+   */
+  peek(n: number): Candle[] {
+    const saved = this.state;
+    const out: Candle[] = [];
+    let prev = this.price;
+    for (let i = 0; i < n; i++) {
+      const shock = (this.rand() * 2 - 1) * this.opts.volatility + this.opts.drift;
+      const close = Math.max(0.01, prev * (1 + shock));
+      out.push({ index: this.candles.length + i + 1, ts: '', open: prev, high: close, low: close, close });
+      prev = close;
+    }
+    this.state = saved;
+    return out;
+  }
 }
