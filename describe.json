@@ -1,0 +1,184 @@
+{
+  "tools": [
+    {
+      "name": "kurumi_market",
+      "description": "Read the virtual FX market: current price, recent candles and the running tick count.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "candles": {
+            "type": "number",
+            "description": "How many recent candles to show (1-30)."
+          }
+        },
+        "required": []
+      },
+      "tags": [
+        "read"
+      ],
+      "summary": {
+        "zh": "看模拟行情:当前价、最近若干根 K 线与已走的根数。",
+        "en": "Read the virtual market: price, recent candles and tick count."
+      }
+    },
+    {
+      "name": "kurumi_account",
+      "description": "Read the trading account: cash, positions, unrealized P/L, equity, used margin and margin level.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "tags": [
+        "read"
+      ],
+      "summary": {
+        "zh": "查交易账户:现金、持仓、未实现盈亏、净值、保证金与保证金率。",
+        "en": "Read the account: cash, positions, unrealized P/L, equity and margin."
+      }
+    },
+    {
+      "name": "kurumi_open",
+      "description": "Open a leveraged position in the virtual market: long or short, with size and leverage.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "side": {
+            "type": "string",
+            "enum": [
+              "long",
+              "short"
+            ],
+            "description": "long = buy, short = sell."
+          },
+          "size": {
+            "type": "number",
+            "description": "Notional position size in game units."
+          },
+          "leverage": {
+            "type": "number",
+            "description": "Leverage multiplier, up to the configured maximum."
+          }
+        },
+        "required": [
+          "side",
+          "size",
+          "leverage"
+        ]
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "开仓:做多或做空,带仓位与杠杆。",
+        "en": "Open a long or short position with size and leverage."
+      }
+    },
+    {
+      "name": "kurumi_close",
+      "description": "Close one position by its id, realizing its P/L into cash.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "number",
+            "description": "Position id from kurumi_account."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "按持仓编号平仓,把盈亏结算进现金。",
+        "en": "Close a position by id, realizing its P/L."
+      }
+    },
+    {
+      "name": "kurumi_tick",
+      "description": "Advance the market by one candle manually. Useful when auto ticks are off.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "手动推进一根 K 线(自动推进关闭时用)。",
+        "en": "Advance one candle manually when auto ticks are off."
+      }
+    },
+    {
+      "name": "kurumi_relief",
+      "description": "Claim relief cash when broke (no positions and cash below 10% of the starting amount).",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "破产时领取救济金(需无持仓且资金低于起始的 10%)。",
+        "en": "Claim relief cash when broke and flat."
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "kurumi.started",
+      "description": {
+        "zh": "模拟交易开盘:起始资金、目标与行情起点。",
+        "en": "Simulation opened: starting cash, goal and market start."
+      }
+    },
+    {
+      "type": "kurumi.candle",
+      "description": {
+        "zh": "一根新 K 线收盘:价格、净值与保证金率。",
+        "en": "A candle closed: price, equity and margin level."
+      }
+    },
+    {
+      "type": "kurumi.margin_call",
+      "description": {
+        "zh": "保证金率跌破追缴线:提示补仓或减仓。",
+        "en": "Margin level fell below the call line: top up or reduce."
+      }
+    },
+    {
+      "type": "kurumi.liquidation",
+      "description": {
+        "zh": "保证金率跌破强平线:持仓被强制平仓。",
+        "en": "Margin level fell below the liquidation line: positions force-closed."
+      }
+    },
+    {
+      "type": "kurumi.won",
+      "description": {
+        "zh": "净资产达到通关目标。",
+        "en": "Equity reached the goal."
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "key": "worlds.kurumi.envPrompt",
+      "title": "久留美 · 环境提示词",
+      "role": "envPrompt",
+      "content": "久留美是一个本地运行的 FX 模拟交易世界。所有价格、资金、盈亏都是游戏内的虚拟数字，不接任何真实市场、不涉及真钱，也不构成投资建议。你是主人的操盘助理，帮他看盘、算账、按他的意思下单。\n\n账户起始资金 {{kurumi.startCash}}，通关目标净资产 {{kurumi.targetEquity}}，最大杠杆 {{kurumi.maxLeverage}} 倍。行情由本地按 K 线推进，可自动也可手动（kurumi_tick）。\n\n看盘用 kurumi_market，查账户用 kurumi_account，开仓用 kurumi_open（方向 long/short、仓位、杠杆），平仓用 kurumi_close（持仓编号），破产且空仓时可用 kurumi_relief 领救济金。\n\n下单前先查价和账户，按主人的指示决定方向与仓位；主人没说就先问，不要自作主张反复开仓。保证金率跌破追缴线会有事件提醒，跌破强平线会被强制平仓，务必留意 kurumi_account 里的保证金率。报告盈亏只陈述账户里可确认的数字，不预测行情、不保证收益。\n"
+    }
+  ]
+}
