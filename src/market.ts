@@ -144,11 +144,14 @@ export class SymbolMarket {
     shock += this.gap;
     this.gap = 0;
     const close = Math.max(0.0001, open * (1 + shock));
-    const wick = open * vol * this.rng.next();
+    // 影线只是实体上下的小须（各占日内波动的一半以内），实体主导 K 线形态，
+    // 对齐真实 FX 蜡烛图观感——此前上下各加一整段等长影线，图会变成"长轴挂小块"。
+    const upWick = open * vol * this.rng.next() * 0.45;
+    const dnWick = open * vol * this.rng.next() * 0.45;
     const candle: Candle = {
       index: this.candles.length + 1, ts, open,
-      high: Math.max(open, close) + wick,
-      low: Math.max(0.0001, Math.min(open, close) - wick),
+      high: Math.max(open, close) + upWick,
+      low: Math.max(0.0001, Math.min(open, close) - dnWick),
       close,
     };
     this.candles.push(candle);

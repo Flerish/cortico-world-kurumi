@@ -198,7 +198,7 @@ function candleChart(candles: Snapshot['candlesBy'][string]): SVGSVGElement {
   // K 线主体
   const n = list.length;
   const w = plotW / n;
-  const bodyW = Math.max(2, Math.min(14, w * 0.62));
+  const bodyW = Math.max(2, Math.min(14, w * 0.66));
   list.forEach((c, i) => {
     const cx = padL + i * w + w / 2;
     const color = c.close >= c.open ? UP_COLOR : DOWN_COLOR;
@@ -216,7 +216,7 @@ function candleChart(candles: Snapshot['candlesBy'][string]): SVGSVGElement {
     body.setAttribute('x', (cx - bodyW / 2).toFixed(1));
     body.setAttribute('y', top.toFixed(1));
     body.setAttribute('width', bodyW.toFixed(1));
-    body.setAttribute('height', Math.max(1.6, Math.abs(y(c.open) - y(c.close))).toFixed(1));
+    body.setAttribute('height', Math.max(2, Math.abs(y(c.open) - y(c.close))).toFixed(1));
     body.setAttribute('rx', '1');
     body.setAttribute('fill', color);
   });
