@@ -273,6 +273,16 @@ export class KurumiWorld implements World {
     return null;
   }
 
+  /** 从当前对局构造一个存档条目（自动档与手动档共用）。 */
+  private buildEntry(): SlotEntry {
+    return {
+      day: this.game!.day,
+      equity: this.equity(),
+      savedAt: nowIso(this.opts.timezone),
+      data: this.game!.serialize(),
+    };
+  }
+
   /** 手动存档：写指定手动位（缺省=当前绑定位或第一个空位）。槽位 0 是自动档，不能手动写。 */
   private saveToSlot(slot: number | undefined): { ok: boolean; message: string } {
     if (!this.game) return { ok: false, message: '还没有开局，没有可存的内容。' };
@@ -281,12 +291,7 @@ export class KurumiWorld implements World {
     const n = slot != null && Number.isInteger(slot) && slot >= 1 && slot <= MANUAL_SLOTS
       ? Math.floor(slot)
       : (this.activeSlot ?? this.firstEmptySlot() ?? 1);
-    const equity = this.equity();
-    const entry: SlotEntry = {
-      day: this.game.day, equity,
-      savedAt: nowIso(this.opts.timezone),
-      data: this.game.serialize(),
-    };
+    const entry = this.buildEntry();
     const store = this.readStore();
     store.slots[n] = entry;
     try {
@@ -295,19 +300,14 @@ export class KurumiWorld implements World {
       return { ok: false, message: `存档失败：${(e as Error).message}` };
     }
     this.activeSlot = n;
-    return { ok: true, message: `已保存到存档位 ${n}（第 ${this.game.day} 天，净值 ${equity.toFixed(2)}）。` };
+    return { ok: true, message: `已保存到存档位 ${n}（第 ${entry.day} 天，净值 ${entry.equity.toFixed(2)}）。` };
   }
 
   /** 自动存档：无条件覆盖槽位 0，由推进逻辑按配置间隔调用。 */
   private autoPersist(): void {
     if (!this.game || this.game.isOver) return;
-    const entry: SlotEntry = {
-      day: this.game.day, equity: this.equity(),
-      savedAt: nowIso(this.opts.timezone),
-      data: this.game.serialize(),
-    };
     const store = this.readStore();
-    store.slots[AUTO_SLOT] = entry;
+    store.slots[AUTO_SLOT] = this.buildEntry();
     try {
       this.writeStore(store);
       this.autoSaved = true;
@@ -652,15 +652,16 @@ export class KurumiWorld implements World {
     for (const socket of this.sockets) socket.send(frame);
   }
 
-  /** 面板视图：主菜单或完整游戏状态。 */
+  /** 面板视图：主菜单或完整游戏状态。存档摘要每次快照只读一次盘。 */
   private panelSnapshot(): unknown {
+    const saves = this.listSaves();
     if (!this.game || this.menuMode) {
       const hasActive = this.game !== null && !this.game.isOver;
       return {
         screen: 'menu' as const,
-        hasSave: this.hasSave(),
+        hasSave: saves.some(Boolean),
         hasActive,
-        saves: this.listSaves(),
+        saves,
       };
     }
     const g = this.game;
@@ -701,9 +702,9 @@ export class KurumiWorld implements World {
       credibility: g.credibility,
       bankruptLimit: g.bankruptLimit,
       dayIntervalMs: g.dayIntervalMs,
-      hasSave: this.hasSave(),
+      hasSave: saves.some(Boolean),
       savedSlot: this.activeSlot,
-      saves: this.listSaves(),
+      saves,
     };
   }
 

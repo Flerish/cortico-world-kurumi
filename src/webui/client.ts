@@ -71,7 +71,7 @@ function slotLabel(s: SlotMeta | null, index: number): string {
 }
 
 /** 迷你 K 线图：内联 SVG 画最近 n 根，涨红跌绿（A 股习惯）。 */
-function candleChart(candles: Snapshot['candlesBy'][string], ctx: WebUiPanelContext): SVGSVGElement {
+function candleChart(candles: Snapshot['candlesBy'][string]): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 600 180');
@@ -107,7 +107,7 @@ function candleChart(candles: Snapshot['candlesBy'][string], ctx: WebUiPanelCont
 }
 
 /** 权益曲线：内联 SVG 折线，正负分色填充。 */
-function equityChart(history: Snapshot['equityHistory'], ctx: WebUiPanelContext): SVGSVGElement {
+function equityChart(history: Snapshot['equityHistory']): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 600 180');
@@ -286,6 +286,17 @@ export default {
         root.append(bar);
         root.append(body);
 
+        // 表单值跨渲染保留：面板每个收盘广播都会整棵重建 DOM，
+        // 不留存的话用户正在输入的仓位/价格会被行情推送周期性冲掉。
+        const form: Record<'size' | 'lev' | 'tp' | 'sl' | 'orderPrice' | 'bankAmount', string> = {
+          size: '10', lev: '5', tp: '', sl: '', orderPrice: '', bankAmount: '10000',
+        };
+        function formInput(key: keyof typeof form, placeholder: string): HTMLInputElement {
+          const inp = ctx.ui.input({ type: 'number', value: form[key], placeholder });
+          inp.addEventListener('input', () => { form[key] = inp.value; });
+          return inp;
+        }
+
         async function act(args: Record<string, unknown>): Promise<void> {
           try {
             const r = await ctx.invoke<ActionResult>('action', [args]);
@@ -433,6 +444,11 @@ export default {
           return (p.side === 'long' ? diff : -diff) * p.size;
         }
 
+        /** 净值 = 现金 + 全部持仓浮动盈亏（面板口径，与服务端 equity 一致）。 */
+        function equityOf(s: Snapshot): number {
+          return s.cash + s.positions.reduce((sum, p) => sum + pnlOf(s, p), 0);
+        }
+
         function renderTabs(s: Snapshot): void {
           const tabs = el(ctx, 'div', 'kurumi-tabs');
           for (const sym of s.symbols) {
@@ -443,7 +459,11 @@ export default {
             const price = el(ctx, 'span', 'p', px(sym.price) + dayMove);
             price.style.color = last && last.close >= last.open ? '#c0392b' : '#1e8449';
             tab.append(price);
-            tab.onclick = () => { activeSymbol = sym.id; render(); };
+            tab.onclick = () => {
+              activeSymbol = sym.id;
+              form.orderPrice = px(sym.price); // 换品种时触发价默认跟随现价
+              render();
+            };
             tabs.append(tab);
           }
           body.append(tabs);
@@ -459,9 +479,9 @@ export default {
             onClick: () => { chartMode = chartMode === 'candles' ? 'equity' : 'candles'; render(); },
           });
           if (chartMode === 'candles') {
-            chartBox.append(candleChart(s.candlesBy[activeSymbol] ?? [], ctx));
+            chartBox.append(candleChart(s.candlesBy[activeSymbol] ?? []));
           } else {
-            chartBox.append(equityChart(s.equityHistory, ctx));
+            chartBox.append(equityChart(s.equityHistory));
           }
           const chartCard = ctx.ui.sheet({
             title: chartMode === 'candles' ? `${sym.label} 行情` : '净值曲线',
@@ -474,7 +494,7 @@ export default {
           chartCard.body.append(actions);
           body.append(chartCard.el);
 
-          const equity = s.cash + s.positions.reduce((sum, p) => sum + pnlOf(s, p), 0);
+          const equity = equityOf(s);
           body.append(statRow([
             { k: '现金', v: money(s.cash) },
             { k: '净值', v: money(equity), accent: true },
@@ -550,11 +570,11 @@ export default {
           if (!s.positions.length) table.clear('暂无持仓');
           posCard.body.append(table.el);
 
-          // 开仓表单
-          const sizeInput = ctx.ui.input({ type: 'number', value: '10', placeholder: '仓位' });
-          const levInput = ctx.ui.input({ type: 'number', value: '5', placeholder: '杠杆' });
-          const tpInput = ctx.ui.input({ type: 'number', value: '', placeholder: '止盈价(可选)' });
-          const slInput = ctx.ui.input({ type: 'number', value: '', placeholder: '止损价(可选)' });
+          // 开仓表单（值跨渲染保留在 form 里）
+          const sizeInput = formInput('size', '仓位');
+          const levInput = formInput('lev', '杠杆');
+          const tpInput = formInput('tp', '止盈价(可选)');
+          const slInput = formInput('sl', '止损价(可选)');
           const openActions = ctx.ui.actions();
           openActions.append(
             ctx.ui.button(`做多 ${sym.label}`, { variant: 'primary', size: 'sm', onClick: () => {
@@ -572,7 +592,8 @@ export default {
             value: 'limit',
             options: [{ value: 'limit', label: '限价单' }, { value: 'stop', label: '止损单' }],
           });
-          const priceInput = ctx.ui.input({ type: 'number', value: px(sym.price), placeholder: '触发价' });
+          const priceInput = formInput('orderPrice', '触发价');
+          if (!form.orderPrice) priceInput.value = px(sym.price); // 首次落到当前品种现价
           const orderActions = ctx.ui.actions();
           orderActions.append(
             ctx.ui.button('下买单', { size: 'sm', onClick: () => {
@@ -625,7 +646,7 @@ export default {
               onClick: () => { void act({ action: 'repay' }); },
             }));
           } else {
-            const amount = ctx.ui.input({ type: 'number', value: '10000', placeholder: '借款金额' });
+            const amount = formInput('bankAmount', '借款金额');
             const quote = ctx.ui.button('查看报价', { size: 'sm', onClick: () => { void act({ action: 'quote', amount: Number(amount.value) }); } });
             const borrow = ctx.ui.button('借款', { variant: 'primary', size: 'sm', onClick: () => { void act({ action: 'borrow', amount: Number(amount.value) }); } });
             const row = ctx.ui.rowbar();
@@ -665,7 +686,7 @@ export default {
             return;
           }
           if (s.phase === 'over') {
-            const equity = s.cash + s.positions.reduce((sum, p) => sum + pnlOf(s, p), 0);
+            const equity = equityOf(s);
             const title = s.overReason === 'finished' ? '收手 · 游戏结束'
               : s.overReason === 'loan' ? '贷款逾期 · 破产'
               : s.overReason === 'negative' ? '连续负资产 · 破产'
