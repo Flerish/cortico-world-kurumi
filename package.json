@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-kurumi",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "module",
   "description": "本地 FX 模拟交易：用虚拟资金看盘、开仓、加杠杆，盯住保证金率，赚到目标即通关。纯游戏内数字，不接真实市场。",
   "license": "MIT",
@@ -20,7 +20,9 @@
     "kind": "world",
     "api": 6,
     "displayName": "久留美 · FX 模拟交易",
-    "tags": ["game"],
+    "tags": [
+      "game"
+    ],
     "webUiClient": "dist/webui.js",
     "describe": "describe.json"
   },

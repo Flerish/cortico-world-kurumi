@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KurumiWorld } from '../src/world.ts';
@@ -48,7 +48,54 @@ describe('KurumiWorld 装配层', () => {
     expect(fresh.state.day).toBe(0);
 
     const after = (await invoke('toMenu')) as { state: { hasSave: boolean } };
-    expect(after.state.hasSave).toBe(true); // 开局即自动存档
+    expect(after.state.hasSave).toBe(false); // 开局不存档，保存了才作数
+
+    const saved = (await invoke('saveGame', { slot: 1 })) as { ok: boolean };
+    expect(saved.ok).toBe(true);
+    const afterSave = (await invoke('toMenu')) as { state: { hasSave: boolean } };
+    expect(afterSave.state.hasSave).toBe(true);
+  });
+
+  it('四个存档位：0 自动档 + 3 手动位，可各自保存与读取', async () => {
+    const { world, dir } = ctx;
+    const invoke = (action: string, extra: Record<string, unknown> = {}) =>
+      (world as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
+        .handleInvoke('game', 'action', [{ action, ...extra }]);
+
+    await invoke('newGame');
+    const s1 = (await invoke('saveGame', { slot: 1 })) as { ok: boolean; message: string };
+    expect(s1.ok).toBe(true);
+    expect(s1.message).toContain('存档位 1');
+
+    await invoke('tick'); // 第 1 天，autoSaveDays 默认 1 → 写自动档
+    const raw = JSON.parse(readFileSync(join(dir, 'kurumi-saves.json'), 'utf8')) as {
+      slots: Array<{ day: number } | null>;
+    };
+    expect(raw.slots.length).toBe(4);
+    expect(raw.slots[0]?.day).toBe(1); // 自动档
+    expect(raw.slots[1]?.day).toBe(0); // 手动位 1 是开局面
+
+    // 手动位互不干扰
+    await invoke('tick'); // 第 2 天
+    const s2 = (await invoke('saveGame', { slot: 2 })) as { ok: boolean };
+    expect(s2.ok).toBe(true);
+    const store = JSON.parse(readFileSync(join(dir, 'kurumi-saves.json'), 'utf8')) as {
+      slots: Array<{ day: number } | null>;
+    };
+    expect(store.slots[1]?.day).toBe(0);
+    expect(store.slots[2]?.day).toBe(2);
+
+    // 自动档不能手动写
+    const bad = (await invoke('saveGame', { slot: 0 })) as { ok: boolean };
+    expect(bad.ok).toBe(false);
+
+    // 读指定槽位
+    const loaded = (await invoke('loadGame', { slot: 1 })) as { ok: boolean; message: string };
+    expect(loaded.ok).toBe(true);
+    expect(loaded.message).toContain('存档位 1');
+    const autoLoad = (await invoke('loadGame', { slot: 0 })) as { ok: boolean; message: string };
+    expect(autoLoad.ok).toBe(true);
+    expect(autoLoad.message).toContain('自动存档');
   });
 
   it('对局中回主菜单可再返回，菜单期间对局挂起', async () => {
@@ -121,19 +168,19 @@ describe('KurumiWorld 装配层', () => {
     expect(empty.message).toContain('没有挂单');
   });
 
-  it('推进一天后自动存档，读档恢复天数', async () => {
+  it('自动存档落盘，另一实例按槽位读档恢复天数', async () => {
     const { world, dir } = ctx;
     const invoke = (action: string, extra: Record<string, unknown> = {}) =>
       (world as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
         .handleInvoke('game', 'action', [{ action, ...extra }]);
     await invoke('newGame');
     await invoke('tick');
-    const savePath = join(dir, 'kurumi-save.json');
+    const savePath = join(dir, 'kurumi-saves.json');
     expect(existsSync(savePath)).toBe(true);
-    const raw = JSON.parse(readFileSync(savePath, 'utf8')) as { day: number };
-    expect(raw.day).toBe(1);
+    const raw = JSON.parse(readFileSync(savePath, 'utf8')) as { slots: Array<{ day: number } | null> };
+    expect(raw.slots[0]?.day).toBe(1);
 
-    // 另一个实例从同一目录读档
+    // 另一个实例从同一目录读自动档
     const world2 = new KurumiWorld({
       cfg: { ...KURUMI_DEFAULTS, enabled: true, tickMs: 0 },
       timezone: 'Asia/Shanghai',
@@ -142,9 +189,42 @@ describe('KurumiWorld 装配层', () => {
     const invoke2 = (action: string, extra: Record<string, unknown> = {}) =>
       (world2 as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
         .handleInvoke('game', 'action', [{ action, ...extra }]);
-    const loaded = (await invoke2('loadGame')) as { ok: boolean; message: string };
+    const loaded = (await invoke2('loadGame', { slot: 0 })) as { ok: boolean; message: string };
     expect(loaded.ok).toBe(true);
     expect(loaded.message).toContain('第 1 天');
+  });
+
+  it('旧版单文件存档自动迁移到自动存档位', async () => {
+    const { world, dir } = ctx;
+    const invoke = (action: string, extra: Record<string, unknown> = {}) =>
+      (world as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
+        .handleInvoke('game', 'action', [{ action, ...extra }]);
+    // 先造一份对局序列化数据
+    await invoke('newGame');
+    await invoke('tick');
+    const store = JSON.parse(readFileSync(join(dir, 'kurumi-saves.json'), 'utf8')) as {
+      slots: Array<{ data: string; day: number } | null>;
+    };
+    const gameData = store.slots[0]!.data;
+
+    // 在一个全新的目录里只放旧版 kurumi-save.json
+    const legacyDir = mkdtempSync(join(tmpdir(), 'kurumi-legacy-'));
+    writeFileSync(join(legacyDir, 'kurumi-save.json'), gameData, 'utf8');
+
+    const world2 = new KurumiWorld({
+      cfg: { ...KURUMI_DEFAULTS, enabled: true, tickMs: 0 },
+      timezone: 'Asia/Shanghai',
+      dataDir: legacyDir,
+    });
+    expect(world2.hasSave()).toBe(true);
+    const invoke2 = (action: string, extra: Record<string, unknown> = {}) =>
+      (world2 as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
+        .handleInvoke('game', 'action', [{ action, ...extra }]);
+    const loaded = (await invoke2('loadGame', { slot: 0 })) as { ok: boolean; message: string };
+    expect(loaded.ok).toBe(true);
+    expect(loaded.message).toContain('第 1 天');
+    // 迁移后落盘为新格式
+    expect(existsSync(join(legacyDir, 'kurumi-saves.json'))).toBe(true);
   });
 
   it('未开局时交易工具明确报错', async () => {
@@ -165,6 +245,6 @@ describe('KurumiWorld 装配层', () => {
     const status = (await callTool(game, { action: 'status' })) as string;
     expect(status).toContain('第 0 天');
     const saved = (await callTool(game, { action: 'save' })) as string;
-    expect(saved).toContain('已存档');
+    expect(saved).toContain('已保存到存档位');
   });
 });

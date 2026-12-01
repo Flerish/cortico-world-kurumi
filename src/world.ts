@@ -21,8 +21,37 @@ export interface KurumiWorldOptions {
   /** `worlds.kurumi` 的活引用。 */
   cfg: KurumiConfigSection;
   timezone: string;
-  /** 部署数据目录；存档写这里的 kurumi-save.json。 */
+  /** 部署数据目录；存档写这里的 kurumi-saves.json。 */
   dataDir: string;
+}
+
+/** 自动存档槽位号（面板显示为「自动存档」，按配置间隔自动覆盖写入）。 */
+const AUTO_SLOT = 0;
+/** 手动存档位数量（槽位 1-3，玩家手动保存）。 */
+const MANUAL_SLOTS = 3;
+/** 存档文件里的总槽位数 = 1 自动 + 3 手动。 */
+const SAVE_SLOTS = 1 + MANUAL_SLOTS;
+
+/** 单个存档位内容：元数据 + 完整对局序列化。 */
+interface SlotEntry {
+  day: number;
+  equity: number;
+  savedAt: string;
+  data: string;
+}
+
+/** 存档文件结构：定长槽位数组，null 为空位。 */
+interface SaveStore {
+  version: 1;
+  slots: Array<SlotEntry | null>;
+}
+
+/** 面板/工具用的存档位摘要。 */
+export interface SlotMeta {
+  slot: number;
+  day: number;
+  equity: number;
+  savedAt: string;
 }
 
 /** 全部工具声明；define 里的 describe 与 tools() 都取它。 */
@@ -137,12 +166,13 @@ export const KURUMI_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'kurumi_game',
-    description: 'Game session: read status, save, load the save, or start a new game (only on request).',
+    description: 'Game session: read status, save, load a slot, or start a new game (only on request). Autosave slot 0 is written every N days (configurable); manual slots 1-3 only count when saved explicitly.',
     tags: ['write'],
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         action: { type: 'string', enum: ['status', 'save', 'load', 'new'], description: 'The session action.' },
+        slot: { type: 'number', description: '0 = autosave slot (load only), 1-3 = manual slots. For save omit to use the bound slot or first empty; for load omit to pick the first used slot.' },
       },
       required: ['action'],
     },
@@ -158,6 +188,10 @@ export class KurumiWorld implements World {
   private readonly sockets = new Set<WorldStreamSocket>();
   /** 面板是否停在主菜单（游戏可以同时在后台挂着）。 */
   private menuMode = true;
+  /** 当前对局绑定在哪个手动存档位（1-3）；null = 开局后还没保存过。 */
+  private activeSlot: number | null = null;
+  /** 自动存档位里放的是不是当前对局的档（开局后首次自动存档起为 true）。 */
+  private autoSaved = false;
 
   constructor(private readonly opts: KurumiWorldOptions) {}
 
@@ -178,42 +212,172 @@ export class KurumiWorld implements World {
     return join(this.opts.dataDir, 'kurumi-save.json');
   }
 
-  hasSave(): boolean {
-    return existsSync(this.savePath());
+  private savesPath(): string {
+    return join(this.opts.dataDir, 'kurumi-saves.json');
   }
 
-  /** 写存档：游戏存在且未结束时落盘。 */
-  private persist(): { ok: boolean; message: string } {
+  /** 读存档文件；槽位数不足时补齐；首次遇到旧单档 kurumi-save.json 时迁移为自动存档位。 */
+  private readStore(): SaveStore {
+    const p = this.savesPath();
+    if (existsSync(p)) {
+      try {
+        const raw = JSON.parse(readFileSync(p, 'utf8')) as SaveStore;
+        if (Array.isArray(raw.slots)) {
+          while (raw.slots.length < SAVE_SLOTS) raw.slots.push(null);
+          return raw;
+        }
+      } catch { /* 坏文件当作空库重建 */ }
+    }
+    const legacy = this.savePath();
+    if (existsSync(legacy)) {
+      try {
+        const data = readFileSync(legacy, 'utf8');
+        const store: SaveStore = {
+          version: 1,
+          slots: [this.entryFrom(data, new Date().toISOString()), null, null, null],
+        };
+        try { writeFileSync(p, JSON.stringify(store), 'utf8'); } catch { /* 写失败下次再迁 */ }
+        return store;
+      } catch { /* 旧档读不动就当作空库 */ }
+    }
+    return { version: 1, slots: [null, null, null, null] };
+  }
+
+  private writeStore(store: SaveStore): void {
+    writeFileSync(this.savesPath(), JSON.stringify(store), 'utf8');
+  }
+
+  /** 从一段对局序列化构造存档位条目（含快照净值）。 */
+  private entryFrom(data: string, savedAt: string): SlotEntry {
+    const g = Game.deserialize(data, this.gameOptions());
+    const equity = g.account.snapshot(g.prices()).equity;
+    return { day: g.day, equity, savedAt, data };
+  }
+
+  /** 四个存档位的摘要：0 = 自动存档，1-3 = 手动位；空位为 null。 */
+  listSaves(): Array<SlotMeta | null> {
+    return this.readStore().slots.map((s, i) => s
+      ? { slot: i, day: s.day, equity: s.equity, savedAt: s.savedAt }
+      : null);
+  }
+
+  hasSave(): boolean {
+    return this.readStore().slots.some(Boolean);
+  }
+
+  /** 第一个空的手动槽位（1-3）；满则 null。 */
+  private firstEmptySlot(): number | null {
+    for (let i = 1; i <= MANUAL_SLOTS; i++) {
+      if (!this.readStore().slots[i]) return i;
+    }
+    return null;
+  }
+
+  /** 手动存档：写指定手动位（缺省=当前绑定位或第一个空位）。槽位 0 是自动档，不能手动写。 */
+  private saveToSlot(slot: number | undefined): { ok: boolean; message: string } {
     if (!this.game) return { ok: false, message: '还没有开局，没有可存的内容。' };
     if (this.game.isOver) return { ok: false, message: '游戏已结束，不需要存档。' };
+    if (slot === AUTO_SLOT) return { ok: false, message: '槽位 0 是自动存档，会按间隔自动覆盖，请选手动存档位 1-3。' };
+    const n = slot != null && Number.isInteger(slot) && slot >= 1 && slot <= MANUAL_SLOTS
+      ? Math.floor(slot)
+      : (this.activeSlot ?? this.firstEmptySlot() ?? 1);
+    const equity = this.equity();
+    const entry: SlotEntry = {
+      day: this.game.day, equity,
+      savedAt: nowIso(this.opts.timezone),
+      data: this.game.serialize(),
+    };
+    const store = this.readStore();
+    store.slots[n] = entry;
     try {
-      writeFileSync(this.savePath(), this.game.serialize(), 'utf8');
-      return { ok: true, message: `已存档（第 ${this.game.day} 天）。` };
+      this.writeStore(store);
     } catch (e) {
       return { ok: false, message: `存档失败：${(e as Error).message}` };
     }
+    this.activeSlot = n;
+    return { ok: true, message: `已保存到存档位 ${n}（第 ${this.game.day} 天，净值 ${equity.toFixed(2)}）。` };
   }
 
-  private loadSave(): { ok: boolean; message: string } {
+  /** 自动存档：无条件覆盖槽位 0，由推进逻辑按配置间隔调用。 */
+  private autoPersist(): void {
+    if (!this.game || this.game.isOver) return;
+    const entry: SlotEntry = {
+      day: this.game.day, equity: this.equity(),
+      savedAt: nowIso(this.opts.timezone),
+      data: this.game.serialize(),
+    };
+    const store = this.readStore();
+    store.slots[AUTO_SLOT] = entry;
     try {
-      const raw = readFileSync(this.savePath(), 'utf8');
-      this.game = Game.deserialize(raw, this.gameOptions());
+      this.writeStore(store);
+      this.autoSaved = true;
+    } catch { /* 自动档写失败不打扰对局，下次再试 */ }
+  }
+
+  /** 读指定槽位：0 = 自动存档，1-3 = 手动位；缺省 = 自动档优先，其次第一个手动位。 */
+  private loadSlot(slot: number | undefined): { ok: boolean; message: string } {
+    const store = this.readStore();
+    let n: number;
+    if (slot != null && Number.isInteger(slot) && slot >= AUTO_SLOT && slot <= MANUAL_SLOTS) {
+      n = Math.floor(slot);
+    } else {
+      const first = store.slots.findIndex((s) => s);
+      if (first < 0) return { ok: false, message: '还没有存档。' };
+      n = first;
+    }
+    const entry = store.slots[n];
+    if (!entry) return { ok: false, message: n === AUTO_SLOT ? '自动存档位是空的。' : `存档位 ${n} 是空的。` };
+    try {
+      this.game = Game.deserialize(entry.data, this.gameOptions());
       this.menuMode = false;
+      if (n === AUTO_SLOT) {
+        this.autoSaved = true; // 这份自动档现在属于本对局
+        this.activeSlot = null;
+      } else {
+        this.activeSlot = n;
+        this.autoSaved = false;
+      }
       this.restartTimer();
       this.broadcast();
-      return { ok: true, message: `已读取存档：第 ${this.game.day} 天，净值 ${this.equity().toFixed(2)}。` };
+      const label = n === AUTO_SLOT ? '自动存档' : `存档位 ${n}`;
+      return { ok: true, message: `已读取${label}：第 ${this.game.day} 天，净值 ${entry.equity.toFixed(2)}。` };
     } catch (e) {
       return { ok: false, message: `读档失败：${(e as Error).message}` };
     }
+  }
+
+  /** 当前对局结束时作废它占用的存档位（自动档与手动位都清；结算已定，没有再读回来的意义）。 */
+  private clearGameSaves(): void {
+    const store = this.readStore();
+    let dirty = false;
+    if (this.activeSlot != null && store.slots[this.activeSlot]) {
+      store.slots[this.activeSlot] = null;
+      dirty = true;
+    }
+    if (this.autoSaved && store.slots[AUTO_SLOT]) {
+      store.slots[AUTO_SLOT] = null;
+      dirty = true;
+    }
+    if (dirty) {
+      try { this.writeStore(store); } catch { /* 写失败也只是残留死档 */ }
+    }
+    this.activeSlot = null;
+    this.autoSaved = false;
   }
 
   private newGame(): { ok: boolean; message: string } {
     const seed = (Date.now() % 1_000_000) | 1;
     this.game = new Game({ ...this.gameOptions(), seed });
     this.menuMode = false;
+    this.activeSlot = null; // 手动位不计入，保存了才作数
+    this.autoSaved = false;
     this.restartTimer();
     this.broadcast();
-    return { ok: true, message: `新开局：起始资金 ${this.game.opts.startCash}，目标 ${this.game.opts.targetEquity}。已自动存档。` };
+    const interval = Math.max(0, Math.floor(this.opts.cfg.autoSaveDays ?? 1));
+    const autoNote = interval > 0
+      ? `每 ${interval} 天自动存档一次`
+      : '自动存档已关闭';
+    return { ok: true, message: `新开局：起始资金 ${this.game.opts.startCash}，目标 ${this.game.opts.targetEquity}。${autoNote}（存自动位）；手动存档位 1-3 只有保存了才作数。` };
   }
 
   private equity(): number {
@@ -301,13 +465,18 @@ export class KurumiWorld implements World {
     }
   }
 
-  /** 推进一步行情并结算，按结果投递事件、自动存档、广播面板。 */
+  /** 推进一步行情并结算，按结果投递事件、按间隔写自动存档、广播面板。手动位不自动写。 */
   private async advance(): Promise<void> {
     if (!this.game) return;
     if (this.game.isOver || this.game.phase === 'won') return; // 结束/待选择的局面不推进
     const outcome = this.game.advanceDay(nowIso(this.opts.timezone));
     await this.emitDay(outcome);
-    this.persist();
+    if (this.game.isOver) {
+      this.clearGameSaves(); // 对局结束，它的自动档与手动位作废
+    } else {
+      const interval = Math.max(0, Math.floor(this.opts.cfg.autoSaveDays ?? 1));
+      if (interval > 0 && this.game.day > 0 && this.game.day % interval === 0) this.autoPersist();
+    }
     if (this.game.isOver || this.game.phase !== 'running') this.restartTimer();
   }
 
@@ -367,15 +536,14 @@ export class KurumiWorld implements World {
     // 主菜单动作在无游戏时也可用。
     if (action === 'newGame') {
       const r = this.newGame();
-      this.persist();
       return { ...r, state: this.panelSnapshot() };
     }
     if (action === 'loadGame') {
-      const r = this.hasSave() ? this.loadSave() : { ok: false, message: '还没有存档。' };
+      const r = this.loadSlot(arg.slot != null ? Number(arg.slot) : undefined);
       return { ...r, state: this.panelSnapshot() };
     }
     if (action === 'saveGame') {
-      const r = this.persist();
+      const r = this.saveToSlot(arg.slot != null ? Number(arg.slot) : undefined);
       return { ...r, state: this.panelSnapshot() };
     }
     if (action === 'toMenu') {
@@ -413,49 +581,41 @@ export class KurumiWorld implements World {
           arg.tp != null && Number(arg.tp) > 0 ? Number(arg.tp) : null,
           arg.sl != null && Number(arg.sl) > 0 ? Number(arg.sl) : null,
         );
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'addTo': {
         const r = this.doAddTo(Number(arg.id), Number(arg.size));
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'close': {
         const r = this.doClose(Number(arg.id), arg.size != null ? Number(arg.size) : undefined);
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'setExit': {
         const r = this.doSetExit(Number(arg.id), arg.tp, arg.sl);
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'order': {
         const r = this.doOrder(arg);
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'borrow': {
         const r = g.borrow(Number(arg.amount));
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'repay': {
         const r = g.repay();
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
       case 'learn': {
         const r = g.learn(String(arg.ability) as AbilityId);
-        this.persist();
         this.broadcast();
         return { ...r, state: this.panelSnapshot() };
       }
@@ -465,14 +625,13 @@ export class KurumiWorld implements World {
       case 'finish': {
         g.finish();
         if (this.timer) { clearInterval(this.timer); this.timer = null; }
-        this.persist();
+        this.clearGameSaves(); // 收手结算，自动档与手动位作废
         this.broadcast();
         return this.panelSnapshot();
       }
       case 'continue': {
         g.continueAfterWin();
         this.restartTimer();
-        this.persist();
         this.broadcast();
         return this.panelSnapshot();
       }
@@ -497,7 +656,12 @@ export class KurumiWorld implements World {
   private panelSnapshot(): unknown {
     if (!this.game || this.menuMode) {
       const hasActive = this.game !== null && !this.game.isOver;
-      return { screen: 'menu' as const, hasSave: this.hasSave(), hasActive };
+      return {
+        screen: 'menu' as const,
+        hasSave: this.hasSave(),
+        hasActive,
+        saves: this.listSaves(),
+      };
     }
     const g = this.game;
     const s = g.snapshot;
@@ -538,6 +702,8 @@ export class KurumiWorld implements World {
       bankruptLimit: g.bankruptLimit,
       dayIntervalMs: g.dayIntervalMs,
       hasSave: this.hasSave(),
+      savedSlot: this.activeSlot,
+      saves: this.listSaves(),
     };
   }
 
@@ -748,13 +914,12 @@ export class KurumiWorld implements World {
         if (String(args.action) === 'finish') {
           g.finish();
           if (this.timer) { clearInterval(this.timer); this.timer = null; }
-          this.persist();
+          this.clearGameSaves(); // 收手结算，自动档与手动位作废
           this.broadcast();
           return '游戏结束。';
         }
         g.continueAfterWin();
         this.restartTimer();
-        this.persist();
         this.broadcast();
         return '继续游戏。';
       },
@@ -766,13 +931,15 @@ export class KurumiWorld implements World {
       ...KURUMI_TOOL_DECLS[9]!,
       handler: async (args) => {
         const action = String(args.action);
+        const slotArg = args.slot != null ? Number(args.slot) : undefined;
         if (action === 'status') {
           if (!this.game) return `主菜单待机：${this.hasSave() ? '有存档，可读档继续。' : '没有存档，可开新游戏。'}`;
           const g = this.game;
-          return `第 ${g.day} 天，阶段 ${g.phase}，净值 ${this.equity().toFixed(2)}，${this.hasSave() ? '有存档' : '无存档'}。`;
+          const saved = this.activeSlot != null ? `存档位 ${this.activeSlot}` : '尚未保存';
+          return `第 ${g.day} 天，阶段 ${g.phase}，净值 ${this.equity().toFixed(2)}，${saved}。`;
         }
-        if (action === 'save') return this.persist().message;
-        if (action === 'load') return this.hasSave() ? this.loadSave().message : '还没有存档。';
+        if (action === 'save') return this.saveToSlot(slotArg).message;
+        if (action === 'load') return this.loadSlot(slotArg).message;
         if (action === 'new') return this.newGame().message;
         return '未知会话操作。';
       },

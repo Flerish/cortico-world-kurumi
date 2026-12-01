@@ -22,6 +22,8 @@ export interface KurumiConfigSection {
   seed: number;
   /** 新闻事件概率（宣布后次日跳空）。 */
   newsChance: number;
+  /** 自动存档间隔（天）：每推进这么多天写一次自动存档位；0 = 关闭自动存档。 */
+  autoSaveDays: number;
   /** 每根 K 线是否推送事件唤醒 AI；关 = 只搭车不触发。 */
   tickEvent: boolean;
 }
@@ -37,6 +39,7 @@ export const KURUMI_DEFAULTS: KurumiConfigSection = {
   tickMs: 10000,
   seed: 20260101,
   newsChance: 0.05,
+  autoSaveDays: 1,
   tickEvent: true,
 };
 
@@ -52,6 +55,7 @@ const TEXT = {
     tickMs: { title: '行情间隔(毫秒)', description: '一倍速下一天的毫秒数；0 = 只手动推进。改动重启生效。' },
     seed: { title: '行情种子', description: '同一种子生成同一段行情（三品种由它派生）；改动重启生效。' },
     newsChance: { title: '新闻概率', description: '每天宣布重大新闻的概率，次日该品种跳空；热改。' },
+    autoSaveDays: { title: '自动存档间隔(天)', description: '每推进这么多天自动写一次自动存档位；0 = 关闭自动存档；热改。' },
     tickEvent: { title: '每根K线唤醒AI', description: '开 = 每根 K 线都推事件叫 AI 看盘；关 = 只攒批不单独唤醒。' },
   },
   en: {
@@ -65,6 +69,7 @@ const TEXT = {
     tickMs: { title: 'Candle interval (ms)', description: 'Milliseconds per day at 1x; 0 = manual only. Restart to apply.' },
     seed: { title: 'Market seed', description: 'Same seed yields the same market (all symbols derived); restart to apply.' },
     newsChance: { title: 'News chance', description: 'Daily probability of a major news announcement; gap next day; hot reload.' },
+    autoSaveDays: { title: 'Autosave interval (days)', description: 'Write the autosave slot every N days advanced; 0 = disable; hot reload.' },
     tickEvent: { title: 'Wake AI per candle', description: 'On = push an event for every candle; off = batch only.' },
   },
 } as const;
@@ -117,6 +122,10 @@ export function kurumiConfigGroup(language: Language): ConfigGroup {
         'worlds.kurumi.newsChance': {
           type: 'number', title: t.newsChance.title, description: t.newsChance.description,
           'x-hot': true, minimum: 0, maximum: 1,
+        },
+        'worlds.kurumi.autoSaveDays': {
+          type: 'number', title: t.autoSaveDays.title, description: t.autoSaveDays.description,
+          'x-hot': true, minimum: 0, maximum: 365,
         },
         'worlds.kurumi.tickEvent': {
           type: 'boolean', title: t.tickEvent.title, description: t.tickEvent.description,

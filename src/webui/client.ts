@@ -27,6 +27,7 @@ interface SymbolView {
   id: string; label: string; price: number; buy: number; sell: number;
   spreadRate: number; swapLong: number; swapShort: number; regime: string;
 }
+interface SlotMeta { slot: number; day: number; equity: number; savedAt: string }
 interface Snapshot {
   screen: 'game';
   day: number; phase: 'running' | 'won' | 'over'; speed: 0 | 1 | 2 | 5;
@@ -40,8 +41,9 @@ interface Snapshot {
   candlesBy: Record<string, Array<{ open: number; high: number; low: number; close: number }>>;
   goal: number; loanLimit: number; loanTerm: number; loanRate: number; minLoanRate: number;
   credibility: number; bankruptLimit: number; dayIntervalMs: number; hasSave: boolean;
+  savedSlot: number | null; saves: Array<SlotMeta | null>;
 }
-interface MenuSnapshot { screen: 'menu'; hasSave: boolean; hasActive: boolean }
+interface MenuSnapshot { screen: 'menu'; hasSave: boolean; hasActive: boolean; saves: Array<SlotMeta | null> }
 type SnapshotOrMenu = Snapshot | MenuSnapshot;
 interface ActionResult { ok?: boolean; message?: string; state?: SnapshotOrMenu }
 
@@ -57,6 +59,15 @@ function money(n: number): string {
 
 function px(n: number): string {
   return n >= 10 ? n.toFixed(2) : n.toFixed(4);
+}
+
+/** 存档位一行摘要：0 号是自动存档；空位或「第 X 天 · 净值 · 时间」。 */
+function slotLabel(s: SlotMeta | null, index: number): string {
+  const name = index === 0 ? '自动存档' : `存档位 ${index}`;
+  if (!s) return `${name}：空`;
+  const t = new Date(s.savedAt);
+  const when = Number.isNaN(t.getTime()) ? '' : ` · ${t.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
+  return `${name}：第 ${s.day} 天 · 净值 ${money(s.equity)}${when}`;
 }
 
 /** 迷你 K 线图：内联 SVG 画最近 n 根，涨红跌绿（A 股习惯）。 */
@@ -131,7 +142,9 @@ function showRules(ctx: WebUiPanelContext): void {
         '一开始 30 万，目标 2000 万。达到了可以选择收手过关，也可以继续玩——全看你自己。',
         '行情有三个货币对（USD/JPY、EUR/USD、GBP/USD），波动特征各不相同，可以分散也可以押注。',
         '时间自动往前走：默认一天 10 秒，左上角可暂停或开 2 倍、5 倍速。',
-        '每天收盘自动存档；重启后在主菜单点「再接再厉」接着玩。',
+        '存档分两种：自动存档（按设定间隔覆盖写入，防忘记）和 3 个手动存档位（顶栏「存档」按钮自己选位保存）。',
+        '手动存档位只有保存了才作数；对局结束（收手或破产）后，它的自动档和手动位会一起作废。',
+        '重启或回主菜单后，点「再接再厉」从自动存档或任一手动存档位接着玩。',
       ],
     },
     {
@@ -257,9 +270,12 @@ export default {
 .kurumi-tut-line{font-size:13px;line-height:1.7;color:var(--color-text-secondary)}
 .kurumi-bank-event{border:1px solid var(--color-border-success);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-success);font-size:12px;line-height:1.6}
 .kurumi-menu{display:flex;flex-direction:column;gap:14px;align-items:center;padding:48px 0}
+.kurumi-root.kurumi-menu-mode{max-width:none}
+.kurumi-menu-mode .kurumi-menu{padding:72px 24px}
 .kurumi-menu-title{font-size:22px;font-weight:700;letter-spacing:2px}
 .kurumi-menu-sub{font-size:13px;color:var(--color-text-secondary)}
 .kurumi-menu-btns{display:flex;flex-direction:column;gap:10px;width:240px}
+.kurumi-slot-list{display:flex;flex-direction:column;gap:8px;min-width:300px}
 `;
         root.append(style);
 
@@ -298,7 +314,8 @@ export default {
           btns.append(ctx.ui.button('放手一搏（开新游戏）', {
             variant: 'primary',
             onClick: () => {
-              const confirm = el(ctx, 'div', 'kurumi-tut-line', '开新游戏会从零开始（自动存档会覆盖旧进度）。确定？');
+              const confirm = el(ctx, 'div', 'kurumi-tut-line',
+                '开新游戏从零开始。已有的自动存档和 3 个手动存档位不会被覆盖；新局要靠自动存档（按设定间隔）或手动存档才算数。确定？');
               const box = el(ctx, 'div');
               box.append(confirm);
               const row = ctx.ui.actions();
@@ -311,7 +328,20 @@ export default {
             },
           }));
           const loadBtn = ctx.ui.button(m.hasSave ? '再接再厉（读取存档）' : '再接再厉（暂无存档）', {
-            onClick: () => { void act({ action: 'loadGame' }); },
+            onClick: () => {
+              if (!m.hasSave) return;
+              const box = el(ctx, 'div', 'kurumi-slot-list');
+              const note = el(ctx, 'div', 'kurumi-tut-line', '自动存档按设定间隔覆盖写入；手动存档位要你在对局里保存过才有内容。');
+              box.append(note);
+              m.saves.forEach((s, i) => {
+                const btn = ctx.ui.button(slotLabel(s, i), {
+                  onClick: () => { void act({ action: 'loadGame', slot: i }); },
+                });
+                if (!s) btn.disabled = true;
+                box.append(btn);
+              });
+              ctx.ui.drawer('再接再厉 · 选择存档', box);
+            },
           });
           if (!m.hasSave) loadBtn.disabled = true;
           btns.append(loadBtn);
@@ -346,7 +376,26 @@ export default {
           const studyBtn = ctx.ui.button('学习', { size: 'sm', onClick: () => { view = 'study'; render(); } });
           const tradeBtn = ctx.ui.button('交易', { size: 'sm', onClick: () => { view = 'trade'; render(); } });
           const rulesBtn = ctx.ui.button('教程', { size: 'sm', onClick: () => showRules(ctx) });
-          const saveBtn = ctx.ui.button('存档', { size: 'sm', onClick: () => { void act({ action: 'saveGame' }); } });
+          const saveBtn = ctx.ui.button(s.savedSlot == null ? '存档（未保存）' : `存档（位 ${s.savedSlot}）`, {
+            size: 'sm',
+            onClick: () => {
+              const box = el(ctx, 'div', 'kurumi-slot-list');
+              box.append(el(ctx, 'div', 'kurumi-tut-line',
+                s.savedSlot == null
+                  ? '本局还没保存到任何手动存档位。选一个位保存，进度才会作数；自动存档位由系统按间隔覆盖。'
+                  : `本局当前绑定存档位 ${s.savedSlot}；自动存档位按设定间隔自动覆盖，不用手动管。`));
+              for (let i = 1; i <= 3; i++) {
+                const sv = s.saves[i] ?? null;
+                const label = sv
+                  ? `存到存档位 ${i}（覆盖：第 ${sv.day} 天 · 净值 ${money(sv.equity)}）`
+                  : `存到存档位 ${i}（空位）`;
+                box.append(ctx.ui.button(label, {
+                  onClick: () => { void act({ action: 'saveGame', slot: i }); },
+                }));
+              }
+              ctx.ui.drawer('存档 · 选择手动存档位', box);
+            },
+          });
           const menuBtn = ctx.ui.button('主菜单', { size: 'sm', onClick: () => { void act({ action: 'toMenu' }); } });
           nav.append(bankBtn, studyBtn, tradeBtn, rulesBtn, saveBtn, menuBtn);
           bar.append(nav);
@@ -619,6 +668,8 @@ export default {
         }
 
         function render(): void {
+          // 主菜单横跨整个面板居中；对局界面恢复常规宽度。
+          root.classList.toggle('kurumi-menu-mode', state?.screen === 'menu');
           if (!state) {
             body.replaceChildren();
             body.append(ctx.ui.placeholder('读取中…'));
