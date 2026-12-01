@@ -56,7 +56,7 @@ describe('KurumiWorld 装配层', () => {
     expect(afterSave.state.hasSave).toBe(true);
   });
 
-  it('四个存档位：0 自动档 + 3 手动位，可各自保存与读取', async () => {
+  it('十个存档位：0 自动档 + 9 手动位，可各自保存与读取', async () => {
     const { world, dir } = ctx;
     const invoke = (action: string, extra: Record<string, unknown> = {}) =>
       (world as unknown as { handleInvoke(p: string, m: string, a: unknown[]): Promise<unknown> })
@@ -71,19 +71,22 @@ describe('KurumiWorld 装配层', () => {
     const raw = JSON.parse(readFileSync(join(dir, 'kurumi-saves.json'), 'utf8')) as {
       slots: Array<{ day: number } | null>;
     };
-    expect(raw.slots.length).toBe(4);
+    expect(raw.slots.length).toBe(10);
     expect(raw.slots[0]?.day).toBe(1); // 自动档
     expect(raw.slots[1]?.day).toBe(0); // 手动位 1 是开局面
 
-    // 手动位互不干扰
+    // 手动位互不干扰；第 9 位也可用
     await invoke('tick'); // 第 2 天
     const s2 = (await invoke('saveGame', { slot: 2 })) as { ok: boolean };
     expect(s2.ok).toBe(true);
+    const s9 = (await invoke('saveGame', { slot: 9 })) as { ok: boolean };
+    expect(s9.ok).toBe(true);
     const store = JSON.parse(readFileSync(join(dir, 'kurumi-saves.json'), 'utf8')) as {
       slots: Array<{ day: number } | null>;
     };
     expect(store.slots[1]?.day).toBe(0);
     expect(store.slots[2]?.day).toBe(2);
+    expect(store.slots[9]?.day).toBe(2);
 
     // 自动档不能手动写
     const bad = (await invoke('saveGame', { slot: 0 })) as { ok: boolean };

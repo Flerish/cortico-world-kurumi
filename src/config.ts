@@ -32,7 +32,7 @@ export const KURUMI_DEFAULTS: KurumiConfigSection = {
   enabled: false,
   startCash: 300000,
   targetEquity: 20000000,
-  maxLeverage: 25,
+  maxLeverage: 200,
   maintenanceRate: 0.05,
   liquidationRate: 0.02,
   reliefCash: 100000,

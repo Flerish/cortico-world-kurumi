@@ -67,6 +67,40 @@ describe('Game 游戏状态机', () => {
     expect(g.snapshot.negativeDays).toBe(0);
   });
 
+  it('生存模式：第 7 天上贡扣款，金额逐期递增', () => {
+    const g = new Game(opts({ mode: 'survival', newsChance: 0 }), never);
+    const start = g.account.cash;
+    for (let i = 0; i < 7; i++) g.advanceDay('t');
+    expect(g.account.cash).toBe(start - 50000); // 第一期 5 万
+    expect(g.phase).toBe('running');
+    const before = g.account.cash;
+    for (let i = 0; i < 7; i++) g.advanceDay('t');
+    expect(g.account.cash).toBe(before - 70000); // 第二期 5 万 × 1.4
+    expect(g.nextTribute).toEqual({ week: 3, day: 21, amount: 98000 });
+  });
+
+  it('生存模式：上贡缴不上当场出局', () => {
+    const g = new Game(opts({ mode: 'survival', newsChance: 0 }), never);
+    for (let i = 0; i < 6; i++) g.advanceDay('t');
+    g.account.cash = 100; // 不够第一期 5 万
+    g.advanceDay('t');
+    expect(g.phase).toBe('over');
+    expect(g.snapshot.overReason).toBe('tribute');
+    expect(g.isOver).toBe(true);
+  });
+
+  it('生存模式没有通关目标；模式随存档恢复', () => {
+    const o0 = { ...opts({ newsChance: 0 }), mode: 'survival' as const };
+    const g = new Game(o0, never);
+    g.account.cash = 25_000_000; // 远超标准目标 2000 万
+    const o = g.advanceDay('t');
+    expect(o.won).toBe(false);
+    expect(g.phase).toBe('running');
+    const g2 = Game.deserialize(g.serialize(), opts({ newsChance: 0 }), never);
+    expect(g2.opts.mode).toBe('survival');
+    expect(g2.nextTribute?.day).toBe(7);
+  });
+
   it('贷款逾期破产；提前还款可免', () => {
     const g = new Game(opts(), never);
     g.borrow(100000);
@@ -119,14 +153,14 @@ describe('Game 游戏状态机', () => {
     expect(narrowed.mid).toBeCloseTo(base.mid, 10);
   });
 
-  it('保证金效率提高杠杆上限（25 → 35），读档后仍生效', () => {
-    const g = new Game(opts(), never);
+  it('保证金效率提高杠杆上限（读档后仍生效）', () => {
+    const g = new Game(opts({ maxLeverage: 25 }), never);
     expect(() => g.open('usdjpy', 'long', 10, 26)).toThrow();
     g.account.cash = 50_000_000;
     for (let i = 0; i < 5; i++) g.learn('leverageMastery');
     expect(g.account.maxLeverage).toBe(35);
     expect(g.open('usdjpy', 'long', 10, 35)).toBeGreaterThan(0);
-    const g2 = Game.deserialize(g.serialize(), opts(), never);
+    const g2 = Game.deserialize(g.serialize(), opts({ maxLeverage: 25 }), never);
     expect(g2.account.maxLeverage).toBe(35);
   });
 

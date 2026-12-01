@@ -10,7 +10,10 @@ import { Market, Rng, SYMBOLS, symbolDef } from './market.ts';
 export type Speed = 0 | 1 | 2 | 5;
 export type Phase = 'running' | 'won' | 'over';
 /** 游戏怎么结束的：连续负资产破产 / 贷款逾期破产 / 达标后主动收手。 */
-export type OverReason = 'negative' | 'loan' | 'finished' | null;
+/** 游戏模式：标准（冲 2000 万）或生存（洪福齐天，定期上贡，还不上即终局）。 */
+export type GameMode = 'standard' | 'survival';
+
+export type OverReason = 'negative' | 'loan' | 'tribute' | 'finished' | null;
 
 export interface Loan {
   id: number;
@@ -103,12 +106,20 @@ export interface GameOptions extends AccountOptions {
   newsChance: number;
   /** 连续多少天净资产为负判破产。 */
   bankruptDays: number;
+  /** 游戏模式：standard 冲目标，survival 定期上贡（洪福齐天）。 */
+  mode: GameMode;
+  /** 生存模式：每多少天缴一次上贡。 */
+  survivalEvery: number;
+  /** 生存模式：第一期上贡金额。 */
+  survivalBase: number;
+  /** 生存模式：每期上贡的增幅（比例）。 */
+  survivalGrowth: number;
 }
 
 export const GAME_DEFAULTS: GameOptions = {
   startCash: 300000,
   targetEquity: 20000000,
-  maxLeverage: 25,
+  maxLeverage: 200,
   maintenanceRate: 0.05,
   liquidationRate: 0.02,
   reliefCash: 100000,
@@ -126,6 +137,10 @@ export const GAME_DEFAULTS: GameOptions = {
   bankEventDays: 3,
   newsChance: 0.05,
   bankruptDays: 5,
+  mode: 'standard',
+  survivalEvery: 7,
+  survivalBase: 50000,
+  survivalGrowth: 0.4,
 };
 
 /** 每天推进的结果，World 据此决定推什么事件。 */
@@ -136,7 +151,7 @@ export interface DayOutcome {
   outcome: TickOutcome;
   negativeDays: number;
   bankrupt: boolean;
-  bankruptReason: 'negative' | 'loan' | null;
+  bankruptReason: 'negative' | 'loan' | 'tribute' | null;
   won: boolean;
   loanDue: boolean;
   /** 今天新出的走向预告（任一品种）。 */
@@ -148,6 +163,8 @@ export interface DayOutcome {
   resolved: Array<{ forecast: Forecast; actual: 'up' | 'down'; hit: boolean }>;
   /** 今天到期的新闻跳空实际结果。 */
   newsHit: { announcement: NewsAnnouncement; actual: 'up' | 'down' } | null;
+  /** 生存模式：今天到期的上贡（paid=false 表示缴不上、当场出局）。 */
+  tribute: { day: number; week: number; amount: number; paid: boolean } | null;
 }
 
 /** 能力定义：价格、上限、以及每级效果。 */
@@ -290,6 +307,19 @@ export class Game {
 
   get bankruptLimit(): number {
     return this.opts.bankruptDays + this.level('tolerance');
+  }
+
+  // ── 生存模式（洪福齐天） ────────────────────────────────────────────────
+  /** 第 week 期应缴的上贡金额：逐期指数递增。 */
+  tributeFor(week: number): number {
+    return Math.round(this.opts.survivalBase * Math.pow(1 + this.opts.survivalGrowth, week - 1));
+  }
+
+  /** 下一期上贡（第几期、哪一天、缴多少）；标准模式为 null。 */
+  get nextTribute(): { week: number; day: number; amount: number } | null {
+    if (this.opts.mode !== 'survival') return null;
+    const week = Math.floor(this.day / this.opts.survivalEvery) + 1;
+    return { week, day: week * this.opts.survivalEvery, amount: this.tributeFor(week) };
   }
 
   /** 把科技类能力的等级换算成账户加成（杠杆上限、追缴/强平线）。 */
@@ -493,6 +523,17 @@ export class Game {
       bankruptReason = 'negative';
     }
 
+    // 生存模式（洪福齐天）：每 survivalEvery 天缴一次上贡，金额逐期递增；缴不上当场出局。
+    let tribute: DayOutcome['tribute'] = null;
+    if (this.opts.mode === 'survival' && this.day % this.opts.survivalEvery === 0) {
+      const week = this.day / this.opts.survivalEvery;
+      const amount = this.tributeFor(week);
+      const paid = this.account.cash >= amount;
+      if (paid) this.account.cash -= amount;
+      else bankruptReason = 'tribute';
+      tribute = { day: this.day, week, amount, paid };
+    }
+
     const resolved = this.resolveForecasts(candles);
     let forecast: Forecast | null = null;
     let bankEvent: BankEvent | null = null;
@@ -509,8 +550,8 @@ export class Game {
       }
     }
 
-    // 破产优先：同一天既达标又破产时按破产处理，不弹通关选择。
-    const won = outcome.won && bankruptReason === null && !this.wonKeptPlaying && this.phase === 'running';
+    // 破产优先：同一天既达标又破产时按破产处理，不弹通关选择。生存模式没有通关目标。
+    const won = outcome.won && this.opts.mode === 'standard' && bankruptReason === null && !this.wonKeptPlaying && this.phase === 'running';
     if (bankruptReason) {
       this.phase = 'over';
       this.overReason = bankruptReason;
@@ -523,7 +564,7 @@ export class Game {
       prices: Object.fromEntries(Object.entries(candles).map(([k, c]) => [k, c.close])),
       outcome, negativeDays: this.negativeDays,
       bankrupt: bankruptReason !== null, bankruptReason,
-      won, loanDue, forecast, bankEvent, news, resolved, newsHit,
+      won, loanDue, forecast, bankEvent, news, resolved, newsHit, tribute,
     };
     return result;
   }
@@ -576,6 +617,8 @@ export class Game {
       price: this.prices().usdjpy?.mid ?? 0,
       wonKeptPlaying: this.wonKeptPlaying,
       overReason: this.overReason,
+      mode: this.opts.mode,
+      tribute: this.nextTribute,
     };
   }
 
@@ -585,6 +628,7 @@ export class Game {
     return JSON.stringify({
       version: 3,
       opts: this.opts,
+      mode: this.opts.mode,
       day: this.day,
       phase: this.phase,
       speed: this.speed,
@@ -618,10 +662,11 @@ export class Game {
       forecasts: Forecast[]; bankEvents: BankEvent[]; newsList: NewsAnnouncement[];
       wonKeptPlaying: boolean; overReason: OverReason; equityHistory: Array<{ day: number; equity: number }>;
       market: ReturnType<Market['save']>; account: ReturnType<Account['save']>;
-      rng: number | null;
+      rng: number | null; mode?: GameMode;
     };
     if (d.version !== 3) throw new Error(`存档版本不支持（${d.version}）。`);
-    const g = new Game(opts, rng);
+    // 模式跟存档走（旧档无 mode 字段视为标准）；生存参数取当前配置。
+    const g = new Game({ ...opts, mode: d.mode ?? 'standard' }, rng);
     const w = g as unknown as {
       negativeDays: number; loan: Loan | null; nextLoanId: number;
       nextForecastId: number; nextNewsId: number; nextBankEventId: number;
@@ -673,4 +718,7 @@ export interface GameState {
   price: number;
   wonKeptPlaying: boolean;
   overReason: OverReason;
+  /** 游戏模式与下一期上贡（生存模式专用）。 */
+  mode: GameMode;
+  tribute: { week: number; day: number; amount: number } | null;
 }

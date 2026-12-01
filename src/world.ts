@@ -28,7 +28,7 @@ export interface KurumiWorldOptions {
 /** 自动存档槽位号（面板显示为「自动存档」，按配置间隔自动覆盖写入）。 */
 const AUTO_SLOT = 0;
 /** 手动存档位数量（槽位 1-3，玩家手动保存）。 */
-const MANUAL_SLOTS = 3;
+const MANUAL_SLOTS = 9;
 /** 存档文件里的总槽位数 = 1 自动 + 3 手动。 */
 const SAVE_SLOTS = 1 + MANUAL_SLOTS;
 
@@ -166,13 +166,14 @@ export const KURUMI_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'kurumi_game',
-    description: 'Game session: read status, save, load a slot, or start a new game (only on request). Autosave slot 0 is written every N days (configurable); manual slots 1-3 only count when saved explicitly.',
+    description: 'Game session: read status, save, load a slot, or start a new game (only on request). Autosave slot 0 is written every N days (configurable); manual slots 1-9 only count when saved explicitly.',
     tags: ['write'],
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         action: { type: 'string', enum: ['status', 'save', 'load', 'new'], description: 'The session action.' },
-        slot: { type: 'number', description: '0 = autosave slot (load only), 1-3 = manual slots. For save omit to use the bound slot or first empty; for load omit to pick the first used slot.' },
+        slot: { type: 'number', description: '0 = autosave slot (load only), 1-9 = manual slots. For save omit to use the bound slot or first empty; for load omit to pick the first used slot.' },
+        mode: { type: 'string', enum: ['standard', 'survival'], description: 'Game mode, for new. standard = chase the target; survival (洪福齐天) = pay a growing tribute every 7 days or lose.' },
       },
       required: ['action'],
     },
@@ -232,15 +233,14 @@ export class KurumiWorld implements World {
     if (existsSync(legacy)) {
       try {
         const data = readFileSync(legacy, 'utf8');
-        const store: SaveStore = {
-          version: 1,
-          slots: [this.entryFrom(data, new Date().toISOString()), null, null, null],
-        };
+        const slots: Array<SlotEntry | null> = new Array(SAVE_SLOTS).fill(null);
+        slots[AUTO_SLOT] = this.entryFrom(data, new Date().toISOString()); // 旧档迁入自动存档位
+        const store: SaveStore = { version: 1, slots };
         try { writeFileSync(p, JSON.stringify(store), 'utf8'); } catch { /* 写失败下次再迁 */ }
         return store;
       } catch { /* 旧档读不动就当作空库 */ }
     }
-    return { version: 1, slots: [null, null, null, null] };
+    return { version: 1, slots: new Array(SAVE_SLOTS).fill(null) };
   }
 
   private writeStore(store: SaveStore): void {
@@ -254,7 +254,7 @@ export class KurumiWorld implements World {
     return { day: g.day, equity, savedAt, data };
   }
 
-  /** 四个存档位的摘要：0 = 自动存档，1-3 = 手动位；空位为 null。 */
+  /** 各存档位摘要：0 = 自动存档，1-9 = 手动位；空位为 null。 */
   listSaves(): Array<SlotMeta | null> {
     return this.readStore().slots.map((s, i) => s
       ? { slot: i, day: s.day, equity: s.equity, savedAt: s.savedAt }
@@ -287,7 +287,7 @@ export class KurumiWorld implements World {
   private saveToSlot(slot: number | undefined): { ok: boolean; message: string } {
     if (!this.game) return { ok: false, message: '还没有开局，没有可存的内容。' };
     if (this.game.isOver) return { ok: false, message: '游戏已结束，不需要存档。' };
-    if (slot === AUTO_SLOT) return { ok: false, message: '槽位 0 是自动存档，会按间隔自动覆盖，请选手动存档位 1-3。' };
+    if (slot === AUTO_SLOT) return { ok: false, message: '槽位 0 是自动存档，会按间隔自动覆盖，请选手动存档位 1-9。' };
     const n = slot != null && Number.isInteger(slot) && slot >= 1 && slot <= MANUAL_SLOTS
       ? Math.floor(slot)
       : (this.activeSlot ?? this.firstEmptySlot() ?? 1);
@@ -365,9 +365,9 @@ export class KurumiWorld implements World {
     this.autoSaved = false;
   }
 
-  private newGame(): { ok: boolean; message: string } {
+  private newGame(mode: 'standard' | 'survival' = 'standard'): { ok: boolean; message: string } {
     const seed = (Date.now() % 1_000_000) | 1;
-    this.game = new Game({ ...this.gameOptions(), seed });
+    this.game = new Game({ ...this.gameOptions(), seed, mode });
     this.menuMode = false;
     this.activeSlot = null; // 手动位不计入，保存了才作数
     this.autoSaved = false;
@@ -377,7 +377,10 @@ export class KurumiWorld implements World {
     const autoNote = interval > 0
       ? `每 ${interval} 天自动存档一次`
       : '自动存档已关闭';
-    return { ok: true, message: `新开局：起始资金 ${this.game.opts.startCash}，目标 ${this.game.opts.targetEquity}。${autoNote}（存自动位）；手动存档位 1-3 只有保存了才作数。` };
+    const modeNote = mode === 'survival'
+      ? `洪福齐天（生存模式）：第 ${this.game.opts.survivalEvery} 天起每 ${this.game.opts.survivalEvery} 天上贡一期，首期 ${this.game.tributeFor(1)}，逐期递增 ${Math.round(this.game.opts.survivalGrowth * 100)}%，缴不上当场出局。`
+      : `目标 ${this.game.opts.targetEquity}。`;
+    return { ok: true, message: `新开局：起始资金 ${this.game.opts.startCash}。${modeNote}${autoNote}（存自动位）；手动存档位 1-9 只有保存了才作数。` };
   }
 
   private equity(): number {
@@ -520,8 +523,17 @@ export class KurumiWorld implements World {
     if (o.forecast) parts.push(`事件预告：${symbolDef(o.forecast.symbol).label} 第 ${o.forecast.day} 天${o.forecast.direction === 'up' ? '上涨' : '下跌'}（可信度 ${(o.forecast.credibility * 100).toFixed(0)}%）。`);
     if (o.news) parts.push(`突发新闻：明天「${o.news.title}」将冲击 ${symbolDef(o.news.symbol).label}，波动约 ±${(o.news.magnitude * 100).toFixed(1)}%，方向未知。`);
     for (const r of o.resolved) parts.push(`第 ${r.forecast.day} 天预告${r.hit ? '命中' : '落空'}（实际${r.actual === 'up' ? '涨' : '跌'}）。`);
+    if (o.tribute) {
+      parts.push(o.tribute.paid
+        ? `洪福齐天第 ${o.tribute.week} 期上贡已缴 ${o.tribute.amount}，下一期要缴 ${this.game?.nextTribute?.amount ?? '?'}。`
+        : `洪福齐天第 ${o.tribute.week} 期上贡 ${o.tribute.amount} 缴不上，出局。`);
+    }
     if (o.won) parts.push(`已达目标 ${this.opts.cfg.targetEquity}，通关！可选择结束或继续。`);
-    if (o.bankrupt) parts.push(o.bankruptReason === 'loan' ? '贷款逾期，破产，游戏结束。' : '连续负资产，破产，游戏结束。');
+    if (o.bankrupt) {
+      parts.push(o.bankruptReason === 'loan' ? '贷款逾期，破产，游戏结束。'
+        : o.bankruptReason === 'tribute' ? '上贡缴不上，游戏结束。'
+        : '连续负资产，破产，游戏结束。');
+    }
     return parts.join('；') + '。';
   }
 
@@ -535,7 +547,8 @@ export class KurumiWorld implements World {
 
     // 主菜单动作在无游戏时也可用。
     if (action === 'newGame') {
-      const r = this.newGame();
+      const mode = arg.mode === 'survival' ? 'survival' : 'standard';
+      const r = this.newGame(mode);
       return { ...r, state: this.panelSnapshot() };
     }
     if (action === 'loadGame') {
@@ -937,11 +950,12 @@ export class KurumiWorld implements World {
           if (!this.game) return `主菜单待机：${this.hasSave() ? '有存档，可读档继续。' : '没有存档，可开新游戏。'}`;
           const g = this.game;
           const saved = this.activeSlot != null ? `存档位 ${this.activeSlot}` : '尚未保存';
-          return `第 ${g.day} 天，阶段 ${g.phase}，净值 ${this.equity().toFixed(2)}，${saved}。`;
+          const tribute = g.nextTribute ? `，第 ${g.nextTribute.day} 天要缴上贡 ${g.nextTribute.amount}` : '';
+          return `第 ${g.day} 天（${g.opts.mode === 'survival' ? '生存模式·洪福齐天' : '标准模式'}），阶段 ${g.phase}，净值 ${this.equity().toFixed(2)}，${saved}${tribute}。`;
         }
         if (action === 'save') return this.saveToSlot(slotArg).message;
         if (action === 'load') return this.loadSlot(slotArg).message;
-        if (action === 'new') return this.newGame().message;
+        if (action === 'new') return this.newGame(args.mode === 'survival' ? 'survival' : 'standard').message;
         return '未知会话操作。';
       },
     };

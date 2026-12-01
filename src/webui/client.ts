@@ -36,12 +36,14 @@ interface Snapshot {
   forecasts: Forecast[]; bankEvents: BankEventView[]; news: NewsView[];
   equityHistory: Array<{ day: number; equity: number }>;
   price: number; wonKeptPlaying: boolean;
-  overReason: 'negative' | 'loan' | 'finished' | null;
+  overReason: 'negative' | 'loan' | 'tribute' | 'finished' | null;
   symbols: SymbolView[];
   candlesBy: Record<string, Array<{ open: number; high: number; low: number; close: number }>>;
   goal: number; loanLimit: number; loanTerm: number; loanRate: number; minLoanRate: number;
   credibility: number; bankruptLimit: number; dayIntervalMs: number; hasSave: boolean;
   savedSlot: number | null; saves: Array<SlotMeta | null>;
+  mode: 'standard' | 'survival';
+  tribute: { week: number; day: number; amount: number } | null;
 }
 interface MenuSnapshot { screen: 'menu'; hasSave: boolean; hasActive: boolean; saves: Array<SlotMeta | null> }
 type SnapshotOrMenu = Snapshot | MenuSnapshot;
@@ -264,7 +266,7 @@ function showRules(ctx: WebUiPanelContext): void {
         '一开始 30 万，目标 2000 万。达到了可以选择收手过关，也可以继续玩——全看你自己。',
         '行情有三个货币对（USD/JPY、EUR/USD、GBP/USD），波动特征各不相同，可以分散也可以押注。',
         '时间自动往前走：默认一天 10 秒，左上角可暂停或开 2 倍、5 倍速。',
-        '存档分两种：自动存档（按设定间隔覆盖写入，防忘记）和 3 个手动存档位（顶栏「存档」按钮自己选位保存）。',
+        '存档分两种：自动存档（按设定间隔覆盖写入，防忘记）和 9 个手动存档位（顶栏「存档」按钮自己选位保存，列表可滚动）。',
         '手动存档位只有保存了才作数；对局结束（收手或破产）后，它的自动档和手动位会一起作废。',
         '重启或回主菜单后，点「再接再厉」从自动存档或任一手动存档位接着玩。',
       ],
@@ -344,6 +346,14 @@ function showRules(ctx: WebUiPanelContext): void {
         '除此之外都可以一直玩下去——快速冲到 2000 万是运气，一夜亏光也是这个游戏的常态。',
       ],
     },
+    {
+      title: '洪福齐天（生存模式）',
+      lines: [
+        '主菜单第三个入口。没有 2000 万目标，活多久算多久。',
+        '从第 7 天起每 7 天上贡一期：首期 5 万，之后每期递增 40%（5 万 → 7 万 → 9.8 万…）。',
+        '上贡日现金不够缴，当场出局；破产规则照常生效。存档通用于两种模式。',
+      ],
+    },
   ];
   for (const sec of sections) {
     const card = el(ctx, 'div', 'kurumi-tut-section');
@@ -399,7 +409,7 @@ export default {
 .kurumi-menu-title{font-size:22px;font-weight:700;letter-spacing:2px}
 .kurumi-menu-sub{font-size:13px;color:var(--color-text-secondary)}
 .kurumi-menu-btns{display:flex;flex-direction:column;gap:10px;width:240px}
-.kurumi-slot-list{display:flex;flex-direction:column;gap:8px;min-width:300px}
+.kurumi-slot-list{display:flex;flex-direction:column;gap:8px;min-width:300px;max-height:320px;overflow-y:auto}
 `;
         root.append(style);
 
@@ -458,12 +468,29 @@ export default {
             onClick: () => {
               drawerWithClose('放手一搏', (close) => {
                 const confirm = el(ctx, 'div', 'kurumi-tut-line',
-                  '开新游戏从零开始。已有的自动存档和 3 个手动存档位不会被覆盖；新局要靠自动存档（按设定间隔）或手动存档才算数。确定？');
+                  '开新游戏从零开始。已有的自动存档和 9 个手动存档位不会被覆盖；新局要靠自动存档（按设定间隔）或手动存档才算数。确定？');
                 const box = el(ctx, 'div');
                 box.append(confirm);
                 const row = ctx.ui.actions();
                 row.append(
-                  ctx.ui.button('确定开新局', { variant: 'primary', onClick: () => { close(); void act({ action: 'newGame' }); } }),
+                  ctx.ui.button('确定开新局', { variant: 'primary', onClick: () => { close(); void act({ action: 'newGame', mode: 'standard' }); } }),
+                  ctx.ui.button('再想想', { onClick: () => close() }),
+                );
+                box.append(row);
+                return box;
+              });
+            },
+          }));
+          btns.append(ctx.ui.button('洪福齐天（生存模式）', {
+            onClick: () => {
+              drawerWithClose('洪福齐天', (close) => {
+                const box = el(ctx, 'div');
+                box.append(el(ctx, 'div', 'kurumi-tut-line',
+                  '生存模式：没有 2000 万目标，活多久算多久。从第 7 天起每 7 天上贡一期，首期 5 万，之后每期递增 40%；现金缴不上当场出局。'));
+                box.append(el(ctx, 'div', 'kurumi-tut-line', '破产规则照旧（连续负资产、贷款逾期）。确定开生存局？'));
+                const row = ctx.ui.actions();
+                row.append(
+                  ctx.ui.button('洪福齐天，开！', { variant: 'primary', onClick: () => { close(); void act({ action: 'newGame', mode: 'survival' }); } }),
                   ctx.ui.button('再想想', { onClick: () => close() }),
                 );
                 box.append(row);
@@ -531,7 +558,7 @@ export default {
                   s.savedSlot == null
                     ? '本局还没保存到任何手动存档位。选一个位保存，进度才会作数；自动存档位由系统按间隔覆盖。'
                     : `本局当前绑定存档位 ${s.savedSlot}；自动存档位按设定间隔自动覆盖，不用手动管。`));
-                for (let i = 1; i <= 3; i++) {
+                for (let i = 1; i <= 9; i++) {
                   const sv = s.saves[i] ?? null;
                   const label = sv
                     ? `存到存档位 ${i}（覆盖：第 ${sv.day} 天 · 净值 ${money(sv.equity)}）`
@@ -619,12 +646,25 @@ export default {
           body.append(chartCard.el);
 
           const equity = equityOf(s);
-          body.append(statRow([
+          const stats: Array<{ k: string; v: string; accent?: boolean }> = [
             { k: '现金', v: money(s.cash) },
             { k: '净值', v: money(equity), accent: true },
             { k: '连续负资产', v: `${s.negativeDays} / ${s.bankruptLimit} 天` },
-            { k: '目标', v: money(s.goal) },
-          ]));
+          ];
+          if (s.mode === 'survival' && s.tribute) {
+            const left = Math.max(0, s.tribute.day - s.day);
+            stats.push({ k: '下一期上贡', v: `第 ${s.tribute.day} 天 · ${money(s.tribute.amount)}（剩 ${left} 天）` });
+          } else {
+            stats.push({ k: '目标', v: money(s.goal) });
+          }
+          body.append(statRow(stats));
+
+          if (s.mode === 'survival' && s.tribute) {
+            const paid = Math.max(0, s.tribute.week - 1);
+            const banner = el(ctx, 'div', 'kurumi-news');
+            banner.append(el(ctx, 'div', '', `🧧 洪福齐天 · 生存模式，已缴 ${paid} 期上贡；每 7 天一期、逐期递增 40%，缴不上当场出局。`));
+            body.append(banner);
+          }
 
           if (s.news.length) {
             const box = el(ctx, 'div', 'kurumi-news');
@@ -814,6 +854,7 @@ export default {
             const title = s.overReason === 'finished' ? '收手 · 游戏结束'
               : s.overReason === 'loan' ? '贷款逾期 · 破产'
               : s.overReason === 'negative' ? '连续负资产 · 破产'
+              : s.overReason === 'tribute' ? '上贡缴不上 · 出局'
               : '游戏结束';
             const card = ctx.ui.sheet({
               title, en: 'Game over',
