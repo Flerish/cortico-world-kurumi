@@ -339,6 +339,8 @@ export class KurumiWorld implements World {
       loanLimit: this.game.loanLimit,
       loanTerm: this.game.loanTerm,
       loanRate: this.game.loanRate,
+      minLoanRate: this.game.minLoanRate,
+      repaymentTotal: this.game.repaymentTotal(),
       credibility: this.game.credibility,
       bankruptLimit: this.game.bankruptLimit,
       dayIntervalMs: this.game.dayIntervalMs,

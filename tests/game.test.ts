@@ -101,11 +101,15 @@ describe('Game · 银行', () => {
     expect(g.snapshot.loan).not.toBeNull();
   });
 
-  it('借得越多利率越高', () => {
+  it('借得越多利率越低，区间 5%–10%', () => {
     const g = new Game(opts({ startCash: 1000 }), never);
-    const small = g.loanQuote(50000);
+    const small = g.loanQuote(1000);
     const big = g.loanQuote(200000);
-    expect(big.rate!).toBeGreaterThan(small.rate!);
+    expect(small.rate!).toBeGreaterThan(0.099); // 借最少 ≈ 10%
+    expect(small.rate!).toBeLessThanOrEqual(0.1);
+    expect(big.rate!).toBeCloseTo(0.05, 6);   // 借满 = 5%
+    expect(big.rate!).toBeLessThan(small.rate!);
+    expect(g.loanQuote(200000).total!).toBeCloseTo(210000, 2); // 应还 = 本金 × (1+5%)
   });
 
   it('有未还清贷款时不能再借', () => {
@@ -207,5 +211,61 @@ describe('Game · 事件', () => {
     expect(resolved[0]!.forecast.id).toBe(f.id);
     expect(['up', 'down']).toContain(resolved[0]!.actual);
     expect(typeof resolved[0]!.hit).toBe('boolean');
+  });
+});
+
+describe('Game · 银行事件', () => {
+  /** 走向概率给 0（必不触发，消耗 rng=0 但 0 < 0 为假），银行概率给 0（必触发）。 */
+  const bankOnly = opts({ eventChance: 0, bankEventChance: 1, bankEventDays: 3 });
+
+  it('银行事件独立触发，与走向预告无关', () => {
+    // 走向 chance=0：rng 给 0.5 不触发；银行 chance=1：rng 给 0 触发
+    const g = new Game(bankOnly, (() => { const seq = [0.5, 0, 0]; let i = 0; return () => seq[Math.min(i++, seq.length - 1)]!; })());
+    const out = g.advanceDay('t');
+    expect(out.forecast).toBeNull();
+    expect(out.bankEvent).not.toBeNull();
+    expect(['rateDown', 'limitUp', 'termUp']).toContain(out.bankEvent!.kind);
+  });
+
+  it('降息事件让新贷款利率更低，但不低于 5%', () => {
+    const g = new Game(bankOnly, (() => { const seq = [0.5, 0, 0]; let i = 0; return () => seq[Math.min(i++, seq.length - 1)]!; })());
+    // 强制降息：直接检查事件效果模型
+    const before = g.loanQuote(1000).rate!;
+    // 用 reflect 方式触发降息事件（选第一个模板 = rateDown）
+    const event = { id: 1, kind: 'rateDown' as const, title: '银行降息', desc: '', value: 0.01, issuedDay: 0, untilDay: 3 };
+    (g as unknown as { bankEvents: typeof event[] }).bankEvents.push(event);
+    const after = g.loanQuote(1000).rate!;
+    expect(after).toBeLessThan(before);
+    expect(after).toBeGreaterThanOrEqual(0.05);
+  });
+
+  it('提额与延期事件提升新贷款条件', () => {
+    const g = new Game(opts({ startCash: 1000 }), never);
+    const limit0 = g.loanLimit, term0 = g.loanTerm;
+    const store = (g as unknown as { bankEvents: Array<{ id: number; kind: string; value: number; issuedDay: number; untilDay: number; title: string; desc: string }> }).bankEvents;
+    store.push({ id: 1, kind: 'limitUp', value: 0.2, issuedDay: 0, untilDay: 3, title: '', desc: '' });
+    store.push({ id: 2, kind: 'termUp', value: 1, issuedDay: 0, untilDay: 3, title: '', desc: '' });
+    expect(g.loanLimit).toBe(Math.round(limit0 * 1.2));
+    expect(g.loanTerm).toBe(term0 + 1);
+  });
+
+  it('存量贷款条件在事件后不变化', () => {
+    const g = new Game(opts({ startCash: 1000 }), never);
+    g.borrow(50000);
+    const loan = g.snapshot.loan!;
+    const store = (g as unknown as { bankEvents: Array<{ id: number; kind: string; value: number; issuedDay: number; untilDay: number; title: string; desc: string }> }).bankEvents;
+    store.push({ id: 1, kind: 'rateDown', value: 0.05, issuedDay: 0, untilDay: 3, title: '', desc: '' });
+    expect(g.snapshot.loan).toEqual(loan); // 已借的贷款完全不变
+  });
+
+  it('银行事件到期后失效', () => {
+    const g = new Game(opts({ startCash: 1000 }), never);
+    const store = (g as unknown as { bankEvents: Array<{ id: number; kind: string; value: number; issuedDay: number; untilDay: number; title: string; desc: string }> }).bankEvents;
+    store.push({ id: 1, kind: 'limitUp', value: 0.2, issuedDay: 0, untilDay: 2, title: '', desc: '' });
+    expect(g.activeBankEvents).toHaveLength(1);
+    g.advanceDay('t'); g.advanceDay('t'); // day=2
+    expect(g.activeBankEvents).toHaveLength(1);
+    g.advanceDay('t'); // day=3 > untilDay
+    expect(g.activeBankEvents).toHaveLength(0);
   });
 });

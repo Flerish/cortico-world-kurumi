@@ -13,16 +13,21 @@ interface Loan {
 interface Forecast {
   id: number; day: number; direction: 'up' | 'down'; credibility: number; issuedDay: number;
 }
+interface BankEventView {
+  id: number; kind: 'rateDown' | 'limitUp' | 'termUp'; title: string;
+  desc: string; issuedDay: number; untilDay: number;
+}
 interface AbilityView {
   id: string; level: number; title: string; desc: string;
 }
 interface Snapshot {
   day: number; phase: 'running' | 'won' | 'over'; speed: 0 | 1 | 2 | 5;
   cash: number; positions: Position[]; negativeDays: number;
-  loan: Loan | null; eventChance: number; abilities: AbilityView[];
-  forecasts: Forecast[]; candles: Array<{ open: number; high: number; low: number; close: number }>;
+  loan: Loan | null; repaymentTotal: number | null; abilities: AbilityView[];
+  forecasts: Forecast[]; bankEvents: BankEventView[];
+  candles: Array<{ open: number; high: number; low: number; close: number }>;
   price: number; wonKeptPlaying: boolean;
-  goal: number; loanLimit: number; loanTerm: number; loanRate: number;
+  goal: number; loanLimit: number; loanTerm: number; loanRate: number; minLoanRate: number;
   credibility: number; bankruptLimit: number; dayIntervalMs: number;
 }
 interface ActionResult { ok?: boolean; message?: string; state?: Snapshot }
@@ -76,6 +81,86 @@ function candleChart(candles: Snapshot['candles'], ctx: WebUiPanelContext): SVGS
   return svg;
 }
 
+/** 大白话教程：用生活类比解释术语，按「先懂玩法 → 再懂交易 → 最后懂银行与事件」排。 */
+function showTutorial(ctx: WebUiPanelContext): void {
+  const box = el(ctx, 'div', 'kurumi-tutorial');
+  const sections: Array<{ title: string; lines: string[] }> = [
+    {
+      title: '这个游戏在玩什么',
+      lines: [
+        '你拿着一笔虚拟资金，在一条自动生成的 K 线行情里低买高卖，把小钱滚成大钱。',
+        '一开始 30 万，目标 2000 万。达到了可以选择收手过关，也可以继续玩。',
+        '时间会自动往前走：默认一天 10 秒。左上角可以暂停，或者开 2 倍、5 倍速。',
+      ],
+    },
+    {
+      title: 'K 线、做多、做空',
+      lines: [
+        'K 线就是一天的价格记录：红柱表示这天涨了，绿柱表示跌了（跟 A 股一样，红涨绿跌）。',
+        '做多 = 赌涨价：低价买入，涨价后卖掉赚差价。',
+        '做空 = 赌跌价：先按现价卖出，跌了再买回还上，差价就是你的利润。',
+      ],
+    },
+    {
+      title: '杠杆、保证金、强平',
+      lines: [
+        '杠杆让你用少量本钱控制更大的仓位。比如 5 倍杠杆 = 出 1 块钱能撬动 5 块钱的交易。',
+        '赚的时候杠杆放大收益，亏的时候也放大亏损——这是它最危险的地方。',
+        '保证金 = 开仓时押上的本钱。保证金率 = 账户净值 ÷ 占用的保证金，越低越危险。',
+        '跌破追缴线会提醒你补钱或减仓；跌破强平线，系统会自动卖掉你的仓位止损（爆仓）。',
+      ],
+    },
+    {
+      title: '净收益与持仓',
+      lines: [
+        '持仓 = 你还没平掉的仓位。净收益是按当前价算出来的浮动盈亏，还没真正落袋。',
+        '净收益是红色 = 这笔现在赚着；绿色 = 这笔现在亏着；普通颜色 = 不赚不亏。',
+        '只有点了「平仓」，浮动盈亏才会真正结算进你的现金。',
+      ],
+    },
+    {
+      title: '银行：借钱要还',
+      lines: [
+        '钱不够时可以点「银行」借钱。借得越多利率反而越低（借满额度 5%，借得少 10%）。',
+        '贷款有 7 天期限，到期必须连本带利还清；没还上就直接破产，游戏结束。',
+        '还没还清时不能再借新的。也可以提前还，利息不会多收。',
+        '注意：银行偶尔会出利好（降息、提额、延期），只在活动期间新借的贷款才享受，已经借到的条件不变。',
+      ],
+    },
+    {
+      title: '事件预告与可信度',
+      lines: [
+        '每天有小概率触发事件，没触发的话概率会一点点累积，所以迟早会来。',
+        '事件会预告未来 1–3 天是涨还是跌，但可信度只有 60%–90%——它可能会说错。',
+        '可信度会随预告一起显示，你自己判断要不要信。',
+      ],
+    },
+    {
+      title: '学习板块',
+      lines: [
+        '赚到钱后可以在「学习」里花资金升级能力，永久有效。',
+        '研读财报 = 事件预告更准；信用养成 = 能借更多；银行关系 = 还款期更长；',
+        '议价技巧 = 利息更低；风险准备 = 能扛更多天负资产才破产。',
+      ],
+    },
+    {
+      title: '什么时候会输',
+      lines: [
+        '连续 5 天资产是负数，破产。',
+        '贷款到期没还上，破产。',
+        '除此之外都可以一直玩下去，慢慢把 30 万滚成 2000 万。',
+      ],
+    },
+  ];
+  for (const sec of sections) {
+    const card = el(ctx, 'div', 'kurumi-tut-section');
+    card.append(el(ctx, 'div', 'kurumi-tut-title', sec.title));
+    for (const line of sec.lines) card.append(el(ctx, 'div', 'kurumi-tut-line', line));
+    box.append(card);
+  }
+  ctx.ui.drawer('久留美 · 新手教程', box);
+}
+
 export default {
   panels: {
     game: {
@@ -103,6 +188,11 @@ export default {
 .kurumi-forecast{border:1px solid var(--color-border-info);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-info)}
 .kurumi-forecast-title{font-size:13px;font-weight:600;margin-bottom:4px}
 .kurumi-forecast-line{font-size:12px;line-height:1.6}
+.kurumi-tutorial{display:flex;flex-direction:column;gap:14px;max-width:640px}
+.kurumi-tut-section{border-left:2px solid var(--color-border-info);padding-left:12px}
+.kurumi-tut-title{font-size:14px;font-weight:600;margin-bottom:6px}
+.kurumi-tut-line{font-size:13px;line-height:1.7;color:var(--color-text-secondary)}
+.kurumi-bank-event{border:1px solid var(--color-border-success);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-success);font-size:12px;line-height:1.6}
 `;
         root.append(style);
 
@@ -126,7 +216,8 @@ export default {
         const bankBtn = ctx.ui.button('银行', { size: 'sm', onClick: () => { view = 'bank'; render(); } });
         const studyBtn = ctx.ui.button('学习', { size: 'sm', onClick: () => { view = 'study'; render(); } });
         const tradeBtn = ctx.ui.button('交易', { size: 'sm', onClick: () => { view = 'trade'; render(); } });
-        nav.append(bankBtn, studyBtn, tradeBtn);
+        const tutorialBtn = ctx.ui.button('教程', { size: 'sm', onClick: () => showTutorial(ctx) });
+        nav.append(bankBtn, studyBtn, tradeBtn, tutorialBtn);
         bar.append(nav);
         root.append(bar);
 
@@ -175,7 +266,7 @@ export default {
             { k: '现金', v: money(s.cash) },
             { k: '净值', v: money(equity), accent: true },
             { k: '连续负资产', v: `${s.negativeDays} / ${s.bankruptLimit} 天` },
-            { k: '事件概率', v: `${(s.eventChance * 100).toFixed(0)}%` },
+            { k: '行情根数', v: `${s.candles.length} 根` },
           ]));
 
           if (s.forecasts.length) {
@@ -188,13 +279,25 @@ export default {
             body.append(box);
           }
 
+          if (s.bankEvents.length) {
+            const box = el(ctx, 'div', 'kurumi-bank-event');
+            for (const e of s.bankEvents) {
+              box.append(el(ctx, 'div', '', `银行动态 · ${e.title}：${e.desc}（到第 ${e.untilDay} 天，仅新贷款享受）`));
+            }
+            body.append(box);
+          }
+
           const posCard = ctx.ui.sheet({ title: '持仓', en: 'Positions' });
-          const table = ctx.ui.table({ head: ['编号', '方向', '仓位', '杠杆', '开仓价', '操作'] });
+          const table = ctx.ui.table({ head: ['编号', '方向', '仓位', '杠杆', '开仓价', '净收益', '操作'] });
           for (const p of s.positions) {
             const closeBtn = ctx.ui.button('平仓', {
               size: 'sm', onClick: () => { void act({ action: 'close', id: p.id }); },
             });
-            table.addRow([String(p.id), p.side === 'long' ? '做多' : '做空', String(p.size), `${p.leverage}×`, p.openPrice.toFixed(2), closeBtn]);
+            const diff = s.price - p.openPrice;
+            const pnl = (p.side === 'long' ? diff : -diff) * p.size;
+            const pnlCell = el(ctx, 'span', '', `${pnl >= 0 ? '+' : ''}${money(pnl)}`);
+            pnlCell.style.color = pnl > 0 ? '#c0392b' : pnl < 0 ? '#1e8449' : 'var(--color-text-secondary)';
+            table.addRow([String(p.id), p.side === 'long' ? '做多' : '做空', String(p.size), `${p.leverage}×`, p.openPrice.toFixed(2), pnlCell, closeBtn]);
           }
           if (!s.positions.length) table.clear('暂无持仓');
           posCard.body.append(table.el);
@@ -216,12 +319,22 @@ export default {
         }
 
         function renderBank(s: Snapshot): void {
-          const card = ctx.ui.sheet({ title: '银行', en: 'Bank', desc: `额度 ${money(s.loanLimit)} · 期限 ${s.loanTerm} 天 · 基准利率 ${(s.loanRate * 100).toFixed(1)}%` });
+          const card = ctx.ui.sheet({
+            title: '银行', en: 'Bank',
+            desc: `额度 ${money(s.loanLimit)} · 期限 ${s.loanTerm} 天 · 利率 ${(s.minLoanRate * 100).toFixed(0)}%–${(s.loanRate * 100).toFixed(0)}%（借得越多越低）`,
+          });
           if (s.loan) {
-            card.body.append(ctx.ui.msgline(
-              `未还清贷款 #${s.loan.id}：本金 ${money(s.loan.principal)}，利率 ${(s.loan.rate * 100).toFixed(1)}%，第 ${s.loan.dueDay} 天到期。`,
-            ));
-            card.body.append(ctx.ui.button('还款', {
+            const total = s.repaymentTotal ?? s.loan.principal * (1 + s.loan.rate);
+            const interest = total - s.loan.principal;
+            card.body.append(ctx.ui.kv([
+              { k: '贷款编号', v: `#${s.loan.id}` },
+              { k: '本金', v: money(s.loan.principal) },
+              { k: '利率', v: `${(s.loan.rate * 100).toFixed(1)}%` },
+              { k: '利息', v: money(interest) },
+              { k: '到期应还', v: money(total) },
+              { k: '到期日', v: `第 ${s.loan.dueDay} 天` },
+            ]));
+            card.body.append(ctx.ui.button(`还款 ${money(total)}`, {
               variant: 'primary', size: 'sm',
               onClick: () => { void act({ action: 'repay' }); },
             }));
