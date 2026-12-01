@@ -1,50 +1,65 @@
 /**
- * 久留美 FX 面板：左上角时间/银行/学习按钮 + 行情图 + 账户 + 持仓 + 预告。
- * 对 cortico/* 只允许 import type；运行时由包自带。
+ * 久留美 FX 面板：主菜单（新开局/读档/规则）+ 品种页签 + 行情图 + 权益曲线
+ * + 挂单 + 部分平仓 + 银行 + 学习。对 cortico/* 只允许 import type。
  */
 import type { WebUiPanelContext } from 'cortico/web/shared/client-panel.ts';
 
 interface Position {
-  id: number; side: 'long' | 'short'; size: number; leverage: number; openPrice: number;
+  id: number; symbol: string; side: 'long' | 'short'; size: number;
+  leverage: number; openPrice: number; tp: number | null; sl: number | null;
 }
-interface Loan {
-  id: number; principal: number; rate: number; dueDay: number;
+interface PendingOrder {
+  id: number; symbol: string; side: 'long' | 'short'; size: number;
+  leverage: number; kind: 'limit' | 'stop'; price: number;
 }
+interface Loan { id: number; principal: number; rate: number; dueDay: number }
 interface Forecast {
-  id: number; day: number; direction: 'up' | 'down'; credibility: number; issuedDay: number;
+  id: number; symbol: string; day: number; direction: 'up' | 'down';
+  credibility: number; issuedDay: number;
 }
 interface BankEventView {
   id: number; kind: 'rateDown' | 'limitUp' | 'termUp'; title: string;
   desc: string; issuedDay: number; untilDay: number;
 }
-interface AbilityView {
-  id: string; level: number; title: string; desc: string;
+interface NewsView { id: number; symbol: string; title: string; day: number; magnitude: number; label: string }
+interface AbilityView { id: string; level: number; title: string; desc: string }
+interface SymbolView {
+  id: string; label: string; price: number; buy: number; sell: number;
+  spreadRate: number; swapLong: number; swapShort: number; regime: string;
 }
 interface Snapshot {
+  screen: 'game';
   day: number; phase: 'running' | 'won' | 'over'; speed: 0 | 1 | 2 | 5;
-  cash: number; positions: Position[]; negativeDays: number;
+  cash: number; positions: Position[]; orders: PendingOrder[]; negativeDays: number;
   loan: Loan | null; repaymentTotal: number | null; abilities: AbilityView[];
-  forecasts: Forecast[]; bankEvents: BankEventView[];
-  candles: Array<{ open: number; high: number; low: number; close: number }>;
+  forecasts: Forecast[]; bankEvents: BankEventView[]; news: NewsView[];
+  equityHistory: Array<{ day: number; equity: number }>;
   price: number; wonKeptPlaying: boolean;
+  symbols: SymbolView[];
+  candlesBy: Record<string, Array<{ open: number; high: number; low: number; close: number }>>;
   goal: number; loanLimit: number; loanTerm: number; loanRate: number; minLoanRate: number;
-  credibility: number; bankruptLimit: number; dayIntervalMs: number;
+  credibility: number; bankruptLimit: number; dayIntervalMs: number; hasSave: boolean;
 }
-interface ActionResult { ok?: boolean; message?: string; state?: Snapshot }
+interface MenuSnapshot { screen: 'menu'; hasSave: boolean }
+type SnapshotOrMenu = Snapshot | MenuSnapshot;
+interface ActionResult { ok?: boolean; message?: string; state?: SnapshotOrMenu }
 
 function el<K extends keyof HTMLElementTagNameMap>(
   ctx: WebUiPanelContext, tag: K, cls?: string, text?: string,
 ): HTMLElementTagNameMap[K] {
-  const node = ctx.ui.h(tag, cls ?? null, text ?? null);
-  return node;
+  return ctx.ui.h(tag, cls ?? null, text ?? null);
 }
 
 function money(n: number): string {
   return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 }
 
-/** 迷你 K 线图：用内联 SVG 画最近 n 根，涨跌用红绿（A 股习惯：涨红跌绿）。 */
-function candleChart(candles: Snapshot['candles'], ctx: WebUiPanelContext): SVGSVGElement {
+function px(n: number): string {
+  return n >= 10 ? n.toFixed(2) : n.toFixed(4);
+}
+
+/** 迷你 K 线图：内联 SVG 画最近 n 根，涨红跌绿（A 股习惯）。 */
+function candleChart(candles: Snapshot['candlesBy'][string], ctx: WebUiPanelContext): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', '0 0 600 180');
@@ -53,10 +68,8 @@ function candleChart(candles: Snapshot['candles'], ctx: WebUiPanelContext): SVGS
   svg.style.height = '180px';
   const list = candles.slice(-40);
   if (!list.length) return svg;
-  const highs = list.map((c) => c.high);
-  const lows = list.map((c) => c.low);
-  const max = Math.max(...highs);
-  const min = Math.min(...lows);
+  const max = Math.max(...list.map((c) => c.high));
+  const min = Math.min(...list.map((c) => c.low));
   const span = max - min || 1;
   const w = 600 / list.length;
   const y = (v: number) => 170 - ((v - min) / span) * 160;
@@ -75,80 +88,122 @@ function candleChart(candles: Snapshot['candles'], ctx: WebUiPanelContext): SVGS
     body.setAttribute('y', String(top));
     body.setAttribute('width', String(Math.max(2, w * 0.6)));
     body.setAttribute('height', String(Math.max(1.5, Math.abs(y(c.open) - y(c.close)))));
-    body.setAttribute('fill', up ? '#c0392b' : '#1e8449');
+    body.setAttribute('fill', color);
     svg.append(body);
   });
   return svg;
 }
 
-/** 大白话教程：用生活类比解释术语，按「先懂玩法 → 再懂交易 → 最后懂银行与事件」排。 */
-function showTutorial(ctx: WebUiPanelContext): void {
+/** 权益曲线：内联 SVG 折线，正负分色填充。 */
+function equityChart(history: Snapshot['equityHistory'], ctx: WebUiPanelContext): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 600 180');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.style.width = '100%';
+  svg.style.height = '180px';
+  const list = history.slice(-60);
+  if (list.length < 2) return svg;
+  const values = list.map((p) => p.equity);
+  const max = Math.max(...values);
+  const min = Math.min(...values, 0);
+  const span = max - min || 1;
+  const x = (i: number) => (i / (list.length - 1)) * 600;
+  const y = (v: number) => 170 - ((v - min) / span) * 160;
+  const poly = document.createElementNS(ns, 'polyline');
+  poly.setAttribute('points', values.map((v, i) => `${x(i)},${y(v)}`).join(' '));
+  poly.setAttribute('fill', 'none');
+  poly.setAttribute('stroke', values[values.length - 1]! >= values[0]! ? '#c0392b' : '#1e8449');
+  poly.setAttribute('stroke-width', '2');
+  svg.append(poly);
+  return svg;
+}
+
+/** 规则详情：主菜单与游戏内的教程共用，按「玩法 → 交易 → 银行 → 事件 → 输赢」排。 */
+function showRules(ctx: WebUiPanelContext): void {
   const box = el(ctx, 'div', 'kurumi-tutorial');
   const sections: Array<{ title: string; lines: string[] }> = [
     {
       title: '这个游戏在玩什么',
       lines: [
-        '你拿着一笔虚拟资金，在一条自动生成的 K 线行情里低买高卖，把小钱滚成大钱。',
-        '一开始 30 万，目标 2000 万。达到了可以选择收手过关，也可以继续玩。',
-        '时间会自动往前走：默认一天 10 秒。左上角可以暂停，或者开 2 倍、5 倍速。',
+        '你拿着一笔虚拟资金，在本地生成的 FX 行情里低买高卖，把小钱滚成大钱。',
+        '一开始 30 万，目标 2000 万。达到了可以选择收手过关，也可以继续玩——全看你自己。',
+        '行情有三个货币对（USD/JPY、EUR/USD、GBP/USD），波动特征各不相同，可以分散也可以押注。',
+        '时间自动往前走：默认一天 10 秒，左上角可暂停或开 2 倍、5 倍速。',
+        '每天收盘自动存档；重启后在主菜单点「再接再厉」接着玩。',
       ],
     },
     {
       title: 'K 线、做多、做空',
       lines: [
-        'K 线就是一天的价格记录：红柱表示这天涨了，绿柱表示跌了（跟 A 股一样，红涨绿跌）。',
-        '做多 = 赌涨价：低价买入，涨价后卖掉赚差价。',
-        '做空 = 赌跌价：先按现价卖出，跌了再买回还上，差价就是你的利润。',
+        'K 线就是一天的价格记录：红柱涨、绿柱跌（红涨绿跌）。',
+        '做多 = 赌涨价；做空 = 赌跌价。两个方向都能赚钱，也都可能亏。',
+        '行情会随机切换「趋势 / 震荡 / 剧烈」三种市况：趋势有明确方向，震荡窄幅拉锯，剧烈波动大还可能突然跳空。',
+      ],
+    },
+    {
+      title: '点差与隔夜利息：交易的成本',
+      lines: [
+        '点差 = 买入价和卖出价的微小差距。做多在买入价开仓、卖出价平仓；做空反过来。',
+        '也就是说每笔交易一进一出就付了一次点差，来回刷单会被点差慢慢磨掉利润。',
+        '隔夜利息：持仓每过一天，按仓位大小收付一次（多头一般付、空头一般收）。',
+        '拿久了要留意隔夜利息在吃你多少利润。',
       ],
     },
     {
       title: '杠杆、保证金、强平',
       lines: [
-        '杠杆让你用少量本钱控制更大的仓位。比如 5 倍杠杆 = 出 1 块钱能撬动 5 块钱的交易。',
-        '赚的时候杠杆放大收益，亏的时候也放大亏损——这是它最危险的地方。',
-        '保证金 = 开仓时押上的本钱。保证金率 = 账户净值 ÷ 占用的保证金，越低越危险。',
-        '跌破追缴线会提醒你补钱或减仓；跌破强平线，系统会自动卖掉你的仓位止损（爆仓）。',
+        '杠杆让你用少量本钱控制更大的仓位：5 倍 = 1 块钱撬动 5 块钱的交易。',
+        '赚的时候放大收益，亏的时候也放大亏损——这是它最危险的地方。',
+        '保证金率 = 净值 ÷ 占用保证金，越低越危险。跌破追缴线会提醒你；跌破强平线自动全平（爆仓）。',
       ],
     },
     {
-      title: '净收益与持仓',
+      title: '挂单与止盈止损：不用盯盘',
       lines: [
-        '持仓 = 你还没平掉的仓位。净收益是按当前价算出来的浮动盈亏，还没真正落袋。',
-        '净收益是红色 = 这笔现在赚着；绿色 = 这笔现在亏着；普通颜色 = 不赚不亏。',
-        '只有点了「平仓」，浮动盈亏才会真正结算进你的现金。',
+        '限价单 = 挂一个比现价更优的价格等成交（比如等回调再买）。到价自动开仓。',
+        '止损单 = 突破某个价格才成交，用于追趋势或防踏空。',
+        '持仓可以设止盈价和止损价：到价自动平仓锁住利润或截断亏损。',
+        '挂单到价时保证金不够会自动撤销；挂单随时可以撤销。',
+      ],
+    },
+    {
+      title: '部分平仓与加仓',
+      lines: [
+        '持仓不用一次全平：可以「平一半」落袋部分利润，剩下的继续拿。',
+        '同方向加仓会摊平开仓均价——赚的时候锁更多利润，亏的时候也可能越摊越深，自己掂量。',
+        '净收益列：红色 = 这笔现在赚着，绿色 = 亏着，普通颜色 = 不赚不亏。只有平仓才真正落袋。',
       ],
     },
     {
       title: '银行：借钱要还',
       lines: [
-        '钱不够时可以点「银行」借钱。借得越多利率反而越低（借满额度 5%，借得少 10%）。',
-        '贷款有 7 天期限，到期必须连本带利还清；没还上就直接破产，游戏结束。',
-        '还没还清时不能再借新的。也可以提前还，利息不会多收。',
-        '注意：银行偶尔会出利好（降息、提额、延期），只在活动期间新借的贷款才享受，已经借到的条件不变。',
+        '钱不够可以借钱。借得越多利率反而越低：借满额度 5%，借得少 10%。',
+        '贷款 7 天期限，到期必须连本带利还清；没还上直接破产。没还清时不能再借。可提前还，利息不多收。',
+        '银行偶尔出利好（降息、提额、延期），只在活动期间新借的贷款享受，已经借到的条件不变。',
       ],
     },
     {
-      title: '事件预告与可信度',
+      title: '事件：预告、银行、新闻',
       lines: [
-        '每天有小概率触发事件，没触发的话概率会一点点累积，所以迟早会来。',
-        '事件会预告未来 1–3 天是涨还是跌，但可信度只有 60%–90%——它可能会说错。',
-        '可信度会随预告一起显示，你自己判断要不要信。',
+        '走向预告：预告某货币对未来 1-3 天是涨是跌，可信度 60%–90%，可能会说错，自己判断。',
+        '新闻事件：今天宣布明天有重大新闻（非农、利率决议等），明天那个货币对会跳空 ±1%~4%——方向不对你公开，提前布局就是赌方向。',
+        '银行动态：降息、提额、延期等利好，只对期间新贷款生效。',
       ],
     },
     {
       title: '学习板块',
       lines: [
-        '赚到钱后可以在「学习」里花资金升级能力，永久有效。',
-        '研读财报 = 事件预告更准；信用养成 = 能借更多；银行关系 = 还款期更长；',
-        '议价技巧 = 利息更低；风险准备 = 能扛更多天负资产才破产。',
+        '赚到钱后花资金升级能力，永久有效：研读财报（预告更准）、信用养成（借更多）、',
+        '银行关系（还款期更长）、议价技巧（利息更低）、风险准备（能扛更多天负资产）。',
       ],
     },
     {
       title: '什么时候会输',
       lines: [
-        '连续 5 天资产是负数，破产。',
+        '连续 5 天净资产是负数，破产。',
         '贷款到期没还上，破产。',
-        '除此之外都可以一直玩下去，慢慢把 30 万滚成 2000 万。',
+        '除此之外都可以一直玩下去——快速冲到 2000 万是运气，一夜亏光也是这个游戏的常态。',
       ],
     },
   ];
@@ -158,15 +213,17 @@ function showTutorial(ctx: WebUiPanelContext): void {
     for (const line of sec.lines) card.append(el(ctx, 'div', 'kurumi-tut-line', line));
     box.append(card);
   }
-  ctx.ui.drawer('久留美 · 新手教程', box);
+  ctx.ui.drawer('久留美 · 规则详情', box);
 }
 
 export default {
   panels: {
     game: {
       async mount(ctx: WebUiPanelContext): Promise<void> {
-        let state: Snapshot | null = null;
+        let state: SnapshotOrMenu | null = null;
         let view: 'trade' | 'bank' | 'study' = 'trade';
+        let activeSymbol = 'usdjpy';
+        let chartMode: 'candles' | 'equity' = 'candles';
 
         const root = ctx.root;
         root.classList.add('kurumi-root');
@@ -178,6 +235,10 @@ export default {
 .kurumi-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .kurumi-speeds{display:inline-flex;gap:4px}
 .kurumi-speeds .btn.active{outline:2px solid var(--color-border-primary);font-weight:600}
+.kurumi-tabs{display:flex;gap:8px;flex-wrap:wrap}
+.kurumi-tab{border:1px solid var(--color-border-tertiary);border-radius:var(--border-radius-md);padding:6px 10px;cursor:pointer;font-size:13px;background:var(--color-background-secondary)}
+.kurumi-tab.active{outline:2px solid var(--color-border-primary);font-weight:600}
+.kurumi-tab .p{font-variant-numeric:tabular-nums}
 .kurumi-body{display:flex;flex-direction:column;gap:12px}
 .kurumi-chart{border:1px solid var(--color-border-tertiary);border-radius:var(--border-radius-md);overflow:hidden;background:var(--color-background-secondary)}
 .kurumi-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
@@ -186,6 +247,7 @@ export default {
 .kurumi-stat .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
 .kurumi-stat.accent .v{color:var(--color-text-info)}
 .kurumi-forecast{border:1px solid var(--color-border-info);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-info)}
+.kurumi-news{border:1px solid var(--color-border-warning);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-warning);font-size:12px;line-height:1.6}
 .kurumi-forecast-title{font-size:13px;font-weight:600;margin-bottom:4px}
 .kurumi-forecast-line{font-size:12px;line-height:1.6}
 .kurumi-tutorial{display:flex;flex-direction:column;gap:14px;max-width:640px}
@@ -193,37 +255,18 @@ export default {
 .kurumi-tut-title{font-size:14px;font-weight:600;margin-bottom:6px}
 .kurumi-tut-line{font-size:13px;line-height:1.7;color:var(--color-text-secondary)}
 .kurumi-bank-event{border:1px solid var(--color-border-success);border-radius:var(--border-radius-md);padding:8px 10px;background:var(--color-background-success);font-size:12px;line-height:1.6}
+.kurumi-menu{display:flex;flex-direction:column;gap:14px;align-items:center;padding:48px 0}
+.kurumi-menu-title{font-size:22px;font-weight:700;letter-spacing:2px}
+.kurumi-menu-sub{font-size:13px;color:var(--color-text-secondary)}
+.kurumi-menu-btns{display:flex;flex-direction:column;gap:10px;width:240px}
 `;
         root.append(style);
 
-        const bar = el(ctx, 'div', 'kurumi-topbar');
-        const title = el(ctx, 'div', 'kurumi-title', '久留美 · FX 模拟交易');
-        bar.append(title);
-        const nav = el(ctx, 'div', 'kurumi-nav');
-        const speedGroup = el(ctx, 'div', 'kurumi-speeds');
-        const speeds: Array<{ value: 0 | 1 | 2 | 5; label: string }> = [
-          { value: 0, label: '暂停' }, { value: 1, label: '1×' }, { value: 2, label: '2×' }, { value: 5, label: '5×' },
-        ];
-        const speedButtons = speeds.map((s) => {
-          const b = ctx.ui.button(s.label, {
-            size: 'sm',
-            onClick: () => { void act({ action: 'speed', speed: s.value }); },
-          });
-          speedGroup.append(b);
-          return { value: s.value, b };
-        });
-        nav.append(speedGroup);
-        const bankBtn = ctx.ui.button('银行', { size: 'sm', onClick: () => { view = 'bank'; render(); } });
-        const studyBtn = ctx.ui.button('学习', { size: 'sm', onClick: () => { view = 'study'; render(); } });
-        const tradeBtn = ctx.ui.button('交易', { size: 'sm', onClick: () => { view = 'trade'; render(); } });
-        const tutorialBtn = ctx.ui.button('教程', { size: 'sm', onClick: () => showTutorial(ctx) });
-        nav.append(bankBtn, studyBtn, tradeBtn, tutorialBtn);
-        bar.append(nav);
-        root.append(bar);
-
         const msg = ctx.ui.msgline();
         root.append(msg);
+        const bar = el(ctx, 'div', 'kurumi-topbar');
         const body = el(ctx, 'div', 'kurumi-body');
+        root.append(bar);
         root.append(body);
 
         async function act(args: Record<string, unknown>): Promise<void> {
@@ -243,6 +286,69 @@ export default {
           }
         }
 
+        // ── 主菜单 ────────────────────────────────────────────────────────
+        function renderMenu(m: MenuSnapshot): void {
+          bar.replaceChildren();
+          body.replaceChildren();
+          const menu = el(ctx, 'div', 'kurumi-menu');
+          menu.append(el(ctx, 'div', 'kurumi-menu-title', '久留美'));
+          menu.append(el(ctx, 'div', 'kurumi-menu-sub', 'FX 模拟交易 · 一切都是游戏内数字'));
+          const btns = el(ctx, 'div', 'kurumi-menu-btns');
+          btns.append(ctx.ui.button('放手一搏（开新游戏）', {
+            variant: 'primary',
+            onClick: () => {
+              const confirm = el(ctx, 'div', 'kurumi-tut-line', '开新游戏会从零开始（自动存档会覆盖旧进度）。确定？');
+              const box = el(ctx, 'div');
+              box.append(confirm);
+              const row = ctx.ui.actions();
+              row.append(
+                ctx.ui.button('确定开新局', { variant: 'primary', onClick: () => { void act({ action: 'newGame' }); } }),
+                ctx.ui.button('再想想', { onClick: () => { /* 关闭抽屉由用户点外部 */ } }),
+              );
+              box.append(row);
+              ctx.ui.drawer('放手一搏', box);
+            },
+          }));
+          const loadBtn = ctx.ui.button(m.hasSave ? '再接再厉（读取存档）' : '再接再厉（暂无存档）', {
+            onClick: () => { void act({ action: 'loadGame' }); },
+          });
+          if (!m.hasSave) loadBtn.disabled = true;
+          btns.append(loadBtn);
+          btns.append(ctx.ui.button('规则详情', { onClick: () => showRules(ctx) }));
+          menu.append(btns);
+          body.append(menu);
+        }
+
+        // ── 游戏内顶栏 ────────────────────────────────────────────────────
+        function buildBar(s: Snapshot): void {
+          bar.replaceChildren();
+          const title = el(ctx, 'div', 'kurumi-title', '久留美 · FX 模拟交易');
+          bar.append(title);
+          const nav = el(ctx, 'div', 'kurumi-nav');
+          const speedGroup = el(ctx, 'div', 'kurumi-speeds');
+          const speeds: Array<{ value: 0 | 1 | 2 | 5; label: string }> = [
+            { value: 0, label: '暂停' }, { value: 1, label: '1×' }, { value: 2, label: '2×' }, { value: 5, label: '5×' },
+          ];
+          const speedButtons = speeds.map((sp) => {
+            const b = ctx.ui.button(sp.label, {
+              size: 'sm',
+              onClick: () => { void act({ action: 'speed', speed: sp.value }); },
+            });
+            speedGroup.append(b);
+            return { value: sp.value, b };
+          });
+          nav.append(speedGroup);
+          const bankBtn = ctx.ui.button('银行', { size: 'sm', onClick: () => { view = 'bank'; render(); } });
+          const studyBtn = ctx.ui.button('学习', { size: 'sm', onClick: () => { view = 'study'; render(); } });
+          const tradeBtn = ctx.ui.button('交易', { size: 'sm', onClick: () => { view = 'trade'; render(); } });
+          const rulesBtn = ctx.ui.button('教程', { size: 'sm', onClick: () => showRules(ctx) });
+          const saveBtn = ctx.ui.button('存档', { size: 'sm', onClick: () => { void act({ action: 'saveGame' }); } });
+          const menuBtn = ctx.ui.button('主菜单', { size: 'sm', onClick: () => { void act({ action: 'toMenu' }); } });
+          nav.append(bankBtn, studyBtn, tradeBtn, rulesBtn, saveBtn, menuBtn);
+          bar.append(nav);
+          for (const { value, b } of speedButtons) b.classList.toggle('active', s.speed === value);
+        }
+
         function statRow(items: Array<{ k: string; v: string; accent?: boolean }>): HTMLElement {
           const grid = el(ctx, 'div', 'kurumi-stats');
           for (const it of items) {
@@ -253,28 +359,78 @@ export default {
           return grid;
         }
 
+        /** 每笔持仓的浮动盈亏：多头按卖出价估、空头按买入价估。 */
+        function pnlOf(s: Snapshot, p: Position): number {
+          const sym = s.symbols.find((x) => x.id === p.symbol)!;
+          const exit = p.side === 'long' ? sym.sell : sym.buy;
+          const diff = exit - p.openPrice;
+          return (p.side === 'long' ? diff : -diff) * p.size;
+        }
+
+        function renderTabs(s: Snapshot): void {
+          const tabs = el(ctx, 'div', 'kurumi-tabs');
+          for (const sym of s.symbols) {
+            const tab = el(ctx, 'div', `kurumi-tab${sym.id === activeSymbol ? ' active' : ''}`);
+            const last = s.candlesBy[sym.id]?.slice(-1)[0];
+            const dayMove = last ? (last.close >= last.open ? ' ↑' : ' ↓') : '';
+            tab.append(el(ctx, 'span', '', `${sym.label} · ${sym.regime}市 `));
+            const price = el(ctx, 'span', 'p', px(sym.price) + dayMove);
+            price.style.color = last && last.close >= last.open ? '#c0392b' : '#1e8449';
+            tab.append(price);
+            tab.onclick = () => { activeSymbol = sym.id; render(); };
+            tabs.append(tab);
+          }
+          body.append(tabs);
+        }
+
         function renderTrade(s: Snapshot): void {
-          body.append(ctx.ui.section(`第 ${s.day} 天 · 当前价 ${s.price.toFixed(2)}`, `目标 ${money(s.goal)} · 一天 ${s.dayIntervalMs / 1000} 秒`));
+          renderTabs(s);
+          body.append(ctx.ui.section(`第 ${s.day} 天`, `目标 ${money(s.goal)} · 一天 ${s.dayIntervalMs / 1000} 秒`));
+          const sym = s.symbols.find((x) => x.id === activeSymbol)!;
           const chartBox = el(ctx, 'div', 'kurumi-chart');
-          chartBox.append(candleChart(s.candles, ctx));
-          body.append(chartBox);
-          const equity = s.cash + s.positions.reduce((sum, p) => {
-            const diff = s.price - p.openPrice;
-            return sum + (p.side === 'long' ? diff : -diff) * p.size;
-          }, 0);
+          const toggle = ctx.ui.button(chartMode === 'candles' ? '看净值曲线' : '看行情', {
+            size: 'sm',
+            onClick: () => { chartMode = chartMode === 'candles' ? 'equity' : 'candles'; render(); },
+          });
+          if (chartMode === 'candles') {
+            chartBox.append(candleChart(s.candlesBy[activeSymbol] ?? [], ctx));
+          } else {
+            chartBox.append(equityChart(s.equityHistory, ctx));
+          }
+          const chartCard = ctx.ui.sheet({
+            title: chartMode === 'candles' ? `${sym.label} 行情` : '净值曲线',
+            en: chartMode === 'candles' ? 'Market' : 'Equity',
+            desc: `点差 ${(sym.spreadRate * 100).toFixed(2)}% · 买 ${px(sym.buy)} / 卖 ${px(sym.sell)} · 隔夜利息 多${(sym.swapLong * 100).toFixed(3)}%/空${(sym.swapShort * 100).toFixed(3)}% 每天`,
+          });
+          chartCard.body.append(chartBox);
+          const actions = ctx.ui.actions();
+          actions.append(toggle);
+          chartCard.body.append(actions);
+          body.append(chartCard.el);
+
+          const equity = s.cash + s.positions.reduce((sum, p) => sum + pnlOf(s, p), 0);
           body.append(statRow([
             { k: '现金', v: money(s.cash) },
             { k: '净值', v: money(equity), accent: true },
             { k: '连续负资产', v: `${s.negativeDays} / ${s.bankruptLimit} 天` },
-            { k: '行情根数', v: `${s.candles.length} 根` },
+            { k: '目标', v: money(s.goal) },
           ]));
+
+          if (s.news.length) {
+            const box = el(ctx, 'div', 'kurumi-news');
+            for (const n of s.news) {
+              box.append(el(ctx, 'div', '', `📰 明日新闻 · 第 ${n.day} 天「${n.title}」冲击 ${n.label}，波动约 ±${(n.magnitude * 100).toFixed(1)}%，方向未知。`));
+            }
+            body.append(box);
+          }
 
           if (s.forecasts.length) {
             const box = el(ctx, 'div', 'kurumi-forecast');
             box.append(el(ctx, 'div', 'kurumi-forecast-title', '事件预告'));
             for (const f of s.forecasts) {
+              const label = s.symbols.find((x) => x.id === f.symbol)?.label ?? f.symbol;
               box.append(el(ctx, 'div', 'kurumi-forecast-line',
-                `第 ${f.day} 天：${f.direction === 'up' ? '上涨' : '下跌'} · 可信度 ${(f.credibility * 100).toFixed(0)}%`));
+                `${label} 第 ${f.day} 天：${f.direction === 'up' ? '上涨' : '下跌'} · 可信度 ${(f.credibility * 100).toFixed(0)}%`));
             }
             body.append(box);
           }
@@ -287,34 +443,93 @@ export default {
             body.append(box);
           }
 
+          // 持仓表：品种/净收益（红涨绿跌）/平半/全平/止盈止损
           const posCard = ctx.ui.sheet({ title: '持仓', en: 'Positions' });
-          const table = ctx.ui.table({ head: ['编号', '方向', '仓位', '杠杆', '开仓价', '净收益', '操作'] });
+          const table = ctx.ui.table({ head: ['品种', '编号', '方向', '仓位', '杠杆', '开仓价', '净收益', '止盈/止损', '操作'] });
           for (const p of s.positions) {
-            const closeBtn = ctx.ui.button('平仓', {
-              size: 'sm', onClick: () => { void act({ action: 'close', id: p.id }); },
-            });
-            const diff = s.price - p.openPrice;
-            const pnl = (p.side === 'long' ? diff : -diff) * p.size;
+            const pnl = pnlOf(s, p);
             const pnlCell = el(ctx, 'span', '', `${pnl >= 0 ? '+' : ''}${money(pnl)}`);
             pnlCell.style.color = pnl > 0 ? '#c0392b' : pnl < 0 ? '#1e8449' : 'var(--color-text-secondary)';
-            table.addRow([String(p.id), p.side === 'long' ? '做多' : '做空', String(p.size), `${p.leverage}×`, p.openPrice.toFixed(2), pnlCell, closeBtn]);
+            const exitText = `${p.tp ? `盈${px(p.tp)}` : '—'} / ${p.sl ? `损${px(p.sl)}` : '—'}`;
+            const half = ctx.ui.button('平半', { size: 'sm', onClick: () => { void act({ action: 'close', id: p.id, size: p.size / 2 }); } });
+            const all = ctx.ui.button('全平', { size: 'sm', onClick: () => { void act({ action: 'close', id: p.id }); } });
+            const add = ctx.ui.button('加仓', { size: 'sm', onClick: () => { void act({ action: 'addTo', id: p.id, size: Number(sizeInput.value) || 1 }); } });
+            const exitBtn = ctx.ui.button('止盈止损', {
+              size: 'sm',
+              onClick: () => {
+                const box = el(ctx, 'div');
+                const tpIn = ctx.ui.input({ type: 'number', value: p.tp != null ? String(p.tp) : '', placeholder: '止盈价（留空取消）' });
+                const slIn = ctx.ui.input({ type: 'number', value: p.sl != null ? String(p.sl) : '', placeholder: '止损价（留空取消）' });
+                const row = ctx.ui.actions();
+                row.append(tpIn, slIn);
+                row.append(ctx.ui.button('保存', {
+                  variant: 'primary', onClick: () => { void act({ action: 'setExit', id: p.id, tp: Number(tpIn.value) || null, sl: Number(slIn.value) || null }); },
+                }));
+                box.append(row);
+                ctx.ui.drawer(`#${p.id} 止盈止损`, box);
+              },
+            });
+            const ops = el(ctx, 'span');
+            ops.style.display = 'inline-flex';
+            ops.style.gap = '4px';
+            ops.append(half, all, add, exitBtn);
+            const label = s.symbols.find((x) => x.id === p.symbol)?.label ?? p.symbol;
+            table.addRow([label, String(p.id), p.side === 'long' ? '做多' : '做空', String(p.size), `${p.leverage}×`, px(p.openPrice), pnlCell, exitText, ops]);
           }
           if (!s.positions.length) table.clear('暂无持仓');
           posCard.body.append(table.el);
+
+          // 开仓表单
           const sizeInput = ctx.ui.input({ type: 'number', value: '10', placeholder: '仓位' });
           const levInput = ctx.ui.input({ type: 'number', value: '5', placeholder: '杠杆' });
-          const actions = ctx.ui.actions();
-          actions.append(
-            ctx.ui.button('做多', { variant: 'primary', size: 'sm', onClick: () => {
-              void act({ action: 'open', side: 'long', size: Number(sizeInput.value), leverage: Number(levInput.value) });
+          const tpInput = ctx.ui.input({ type: 'number', value: '', placeholder: '止盈价(可选)' });
+          const slInput = ctx.ui.input({ type: 'number', value: '', placeholder: '止损价(可选)' });
+          const openActions = ctx.ui.actions();
+          openActions.append(
+            ctx.ui.button(`做多 ${sym.label}`, { variant: 'primary', size: 'sm', onClick: () => {
+              void act({ action: 'open', symbol: activeSymbol, side: 'long', size: Number(sizeInput.value), leverage: Number(levInput.value), tp: Number(tpInput.value) || null, sl: Number(slInput.value) || null });
             } }),
-            ctx.ui.button('做空', { size: 'sm', onClick: () => {
-              void act({ action: 'open', side: 'short', size: Number(sizeInput.value), leverage: Number(levInput.value) });
+            ctx.ui.button(`做空 ${sym.label}`, { size: 'sm', onClick: () => {
+              void act({ action: 'open', symbol: activeSymbol, side: 'short', size: Number(sizeInput.value), leverage: Number(levInput.value), tp: Number(tpInput.value) || null, sl: Number(slInput.value) || null });
             } }),
-            sizeInput, levInput,
+            sizeInput, levInput, tpInput, slInput,
+          );
+          posCard.body.append(openActions);
+
+          // 挂单表单
+          const kindSel = ctx.ui.select({
+            value: 'limit',
+            options: [{ value: 'limit', label: '限价单' }, { value: 'stop', label: '止损单' }],
+          });
+          const priceInput = ctx.ui.input({ type: 'number', value: px(sym.price), placeholder: '触发价' });
+          const orderActions = ctx.ui.actions();
+          orderActions.append(
+            ctx.ui.button('下买单', { size: 'sm', onClick: () => {
+              void act({ action: 'order', op: 'place', kind: String((kindSel as HTMLSelectElement).value), symbol: activeSymbol, side: 'long', size: Number(sizeInput.value), leverage: Number(levInput.value), price: Number(priceInput.value) });
+            } }),
+            ctx.ui.button('下卖单', { size: 'sm', onClick: () => {
+              void act({ action: 'order', op: 'place', kind: String((kindSel as HTMLSelectElement).value), symbol: activeSymbol, side: 'short', size: Number(sizeInput.value), leverage: Number(levInput.value), price: Number(priceInput.value) });
+            } }),
+            kindSel, priceInput,
             ctx.ui.button('推进一天', { size: 'sm', onClick: () => { void act({ action: 'tick' }); } }),
           );
-          posCard.body.append(actions);
+          posCard.body.append(orderActions);
+
+          // 挂单列表
+          if (s.orders.length) {
+            const oTable = ctx.ui.table({ head: ['编号', '品种', '类型', '方向', '仓位', '杠杆', '触发价', '操作'] });
+            for (const o of s.orders) {
+              const label = s.symbols.find((x) => x.id === o.symbol)?.label ?? o.symbol;
+              oTable.addRow([
+                String(o.id), label, o.kind === 'limit' ? '限价' : '止损',
+                o.side === 'long' ? '买入' : '卖出', String(o.size), `${o.leverage}×`, px(o.price),
+                ctx.ui.button('撤销', { size: 'sm', onClick: () => { void act({ action: 'order', op: 'cancel', id: o.id }); } }),
+              ]);
+            }
+            const oCard = ctx.ui.sheet({ title: '挂单', en: 'Orders' });
+            oCard.body.append(oTable.el);
+            body.append(oCard.el);
+          }
           body.append(posCard.el);
         }
 
@@ -366,14 +581,9 @@ export default {
           body.append(card.el);
         }
 
-        function render(): void {
-          for (const { value, b } of speedButtons) b.classList.toggle('active', state?.speed === value);
+        function renderGame(s: Snapshot): void {
+          buildBar(s);
           body.replaceChildren();
-          if (!state) {
-            body.append(ctx.ui.placeholder('读取中…'));
-            return;
-          }
-          const s = state;
           if (s.phase === 'won') {
             const card = ctx.ui.sheet({ title: '通关！', en: 'You made it', desc: `第 ${s.day} 天达到目标 ${money(s.goal)}。` });
             const row = ctx.ui.actions();
@@ -386,11 +596,15 @@ export default {
             return;
           }
           if (s.phase === 'over') {
-            body.append(ctx.ui.sheet({
+            const card = ctx.ui.sheet({
               title: s.loan ? '贷款逾期 · 破产' : '破产 · 游戏结束',
               en: 'Game over',
               desc: `第 ${s.day} 天结束。净值 ${money(s.cash)}。`,
-            }).el);
+            });
+            card.body.append(ctx.ui.button('回主菜单', {
+              variant: 'primary', onClick: () => { void act({ action: 'toMenu' }); },
+            }));
+            body.append(card.el);
             return;
           }
           renderTrade(s);
@@ -398,13 +612,23 @@ export default {
           if (view === 'study') renderStudy(s);
         }
 
+        function render(): void {
+          if (!state) {
+            body.replaceChildren();
+            body.append(ctx.ui.placeholder('读取中…'));
+            return;
+          }
+          if (state.screen === 'menu') renderMenu(state);
+          else renderGame(state);
+        }
+
         ctx.stream({
           message: (text) => {
-            try { state = JSON.parse(text) as Snapshot; render(); } catch { /* 坏帧忽略 */ }
+            try { state = JSON.parse(text) as SnapshotOrMenu; render(); } catch { /* 坏帧忽略 */ }
           },
         });
         try {
-          state = await ctx.invoke<Snapshot>('state');
+          state = await ctx.invoke<SnapshotOrMenu>('state');
           render();
         } catch (err) {
           body.append(ctx.ui.placeholder(err instanceof Error ? err.message : String(err)));

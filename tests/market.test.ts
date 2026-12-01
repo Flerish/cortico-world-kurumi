@@ -1,41 +1,87 @@
-import { describe, it, expect } from 'vitest';
-import { Market } from '../src/market.ts';
+import { describe, expect, it } from 'vitest';
+import { Market, Rng, SYMBOLS, SymbolMarket, symbolDef } from '../src/market.ts';
 
-const opts = { seed: 42, startPrice: 100, volatility: 0.02, drift: 0 };
-
-describe('Market', () => {
-  it('未出 K 线时当前价等于起始价', () => {
-    expect(new Market(opts).price).toBe(100);
+describe('Market 行情引擎', () => {
+  it('初始价为起始价，买卖价按点差偏移', () => {
+    const m = new SymbolMarket(symbolDef('usdjpy'), 42);
+    expect(m.price).toBe(150);
+    expect(m.buyPrice).toBeGreaterThan(m.price);
+    expect(m.sellPrice).toBeLessThan(m.price);
+    expect(m.buyPrice - m.price).toBeCloseTo(m.price * 0.0004, 10);
+    expect(m.price - m.sellPrice).toBeCloseTo(m.price * 0.0004, 10);
   });
 
-  it('同一种子生成同一段行情', () => {
-    const a = new Market(opts);
-    const b = new Market(opts);
-    for (let i = 0; i < 10; i++) { a.tick('t'); b.tick('t'); }
-    expect(a.history.map((c) => c.close)).toEqual(b.history.map((c) => c.close));
+  it('tick 推进产生 K 线且收盘为正', () => {
+    const m = new SymbolMarket(symbolDef('gbpusd'), 7);
+    for (let i = 0; i < 30; i++) m.tick('');
+    expect(m.history.length).toBe(30);
+    for (const c of m.history) expect(c.close).toBeGreaterThan(0);
   });
 
-  it('波动不超过设定幅度，且高低价包住开收', () => {
-    const m = new Market(opts);
-    for (let i = 0; i < 50; i++) {
-      const open = m.price;
-      const c = m.tick('t');
-      expect(c.open).toBeCloseTo(open, 6);
-      expect(Math.abs(c.close / c.open - 1)).toBeLessThanOrEqual(0.02 + 1e-9);
-      expect(c.high).toBeGreaterThanOrEqual(Math.max(c.open, c.close));
-      expect(c.low).toBeLessThanOrEqual(Math.min(c.open, c.close));
+  it('peek 预看不改真实行情，且第一根与真实下一根一致', () => {
+    const m = new SymbolMarket(symbolDef('usdjpy'), 99);
+    m.tick('');
+    m.tick('');
+    const before = m.save();
+    const future = m.peek(3);
+    expect(future.length).toBe(3);
+    expect(m.save()).toEqual(before);
+    const next = m.tick('');
+    expect(next.close).toBeCloseTo(future[0]!.close, 10);
+  });
+
+  it('regime 会随时间切换', () => {
+    const m = new SymbolMarket(symbolDef('eurusd'), 5);
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      m.tick('');
+      seen.add(m.regime);
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it('新闻注入的跳空在下一根生效且只生效一次', () => {
+    const a = new SymbolMarket(symbolDef('usdjpy'), 3);
+    const b = new SymbolMarket(symbolDef('usdjpy'), 3);
+    a.tick('');
+    b.tick('');
+    a.injectGap(0.05);
+    const gapped = a.tick('');
+    const normal = b.tick('');
+    expect(gapped.close).toBeGreaterThan(normal.close * 1.03);
+    // 第二根起没有额外跳空：两台机器的单日收益率应一致（价格水平已分离）
+    const a2 = a.tick('');
+    const b2 = b.tick('');
+    expect(a2.close / gapped.close).toBeCloseTo(b2.close / normal.close, 10);
+  });
+
+  it('save/restore 恢复后续走势一致（含待消费跳空）', () => {
+    const a = new SymbolMarket(symbolDef('usdjpy'), 11);
+    for (let i = 0; i < 10; i++) a.tick('');
+    a.injectGap(0.03); // 注入后立刻存档（模拟当天收盘自动存档）
+    const b = SymbolMarket.restore(a.save());
+    const x = a.tick('');
+    const y = b.tick('');
+    expect(x.close).toBeCloseTo(y.close, 10);
+  });
+
+  it('Market 容器含三个品种且整体存取后走势一致', () => {
+    const m = new Market(20260101);
+    expect(m.all().length).toBe(3);
+    const r = Market.restore(m.save());
+    for (const def of SYMBOLS) {
+      expect(r.get(def.id).price).toBe(m.get(def.id).price);
+    }
+    m.tickAll('');
+    r.tickAll('');
+    for (const def of SYMBOLS) {
+      expect(r.get(def.id).price).toBeCloseTo(m.get(def.id).price, 10);
     }
   });
 
-  it('漂移为正时整体偏涨', () => {
-    const m = new Market({ ...opts, seed: 7, volatility: 0.01, drift: 0.005 });
-    for (let i = 0; i < 30; i++) m.tick('t');
-    expect(m.price).toBeGreaterThan(opts.startPrice);
-  });
-
-  it('recent 返回最后 n 根', () => {
-    const m = new Market(opts);
-    for (let i = 0; i < 5; i++) m.tick('t');
-    expect(m.recent(2).map((c) => c.index)).toEqual([4, 5]);
+  it('Rng 同种子可复现', () => {
+    const a = new Rng(7);
+    const b = new Rng(7);
+    for (let i = 0; i < 10; i++) expect(a.next()).toBe(b.next());
   });
 });
