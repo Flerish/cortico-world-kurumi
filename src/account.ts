@@ -83,10 +83,20 @@ export class Account {
   private nextOrderId = 1;
   private won = false;
   readonly opts: AccountOptions;
+  /** 科技加成（由 Game 依「保证金效率」等级设置）：杠杆上限增量。 */
+  leverageBonus = 0;
+  /** 科技加成（由 Game 依「风控算法」等级设置）：追缴/强平线每日下移量。 */
+  maintenanceRelief = 0;
+  liquidationRelief = 0;
 
   constructor(opts: AccountOptions) {
     this.opts = opts;
     this.cash = opts.startCash;
+  }
+
+  /** 生效中的杠杆上限（含科技加成）。 */
+  get maxLeverage(): number {
+    return this.opts.maxLeverage + this.leverageBonus;
   }
 
   private marginOf(p: Position): number {
@@ -127,8 +137,8 @@ export class Account {
     symbolDef(symbol); // 校验品种存在
     if (side !== 'long' && side !== 'short') throw new Error('方向只能是 long 或 short。');
     if (!Number.isFinite(size) || size <= 0) throw new Error('仓位必须是正数。');
-    if (!Number.isFinite(leverage) || leverage < 1 || leverage > this.opts.maxLeverage) {
-      throw new Error(`杠杆必须在 1 到 ${this.opts.maxLeverage} 之间。`);
+    if (!Number.isFinite(leverage) || leverage < 1 || leverage > this.maxLeverage) {
+      throw new Error(`杠杆必须在 1 到 ${this.maxLeverage} 之间。`);
     }
     const margin = (size * price) / leverage;
     if (margin > this.cash) throw new Error(`保证金不足：需要 ${margin.toFixed(2)}，可用 ${this.cash.toFixed(2)}。`);
@@ -193,8 +203,8 @@ export class Account {
     if (kind !== 'limit' && kind !== 'stop') throw new Error('挂单类型只能是 limit 或 stop。');
     if (side !== 'long' && side !== 'short') throw new Error('方向只能是 long 或 short。');
     if (!Number.isFinite(size) || size <= 0) throw new Error('仓位必须是正数。');
-    if (!Number.isFinite(leverage) || leverage < 1 || leverage > this.opts.maxLeverage) {
-      throw new Error(`杠杆必须在 1 到 ${this.opts.maxLeverage} 之间。`);
+    if (!Number.isFinite(leverage) || leverage < 1 || leverage > this.maxLeverage) {
+      throw new Error(`杠杆必须在 1 到 ${this.maxLeverage} 之间。`);
     }
     if (!Number.isFinite(price) || price <= 0) throw new Error('挂单价格必须是正数。');
     const order: PendingOrder = { id: this.nextOrderId++, symbol, side, size, leverage, kind, price, createdAt: at };
@@ -278,13 +288,15 @@ export class Account {
       exits.push({ position: { ...p, size }, reason: hitSl ? 'sl' : 'tp', price: exitPrice, pnl });
     }
 
-    // 追缴与强平。
+    // 追缴与强平（风控算法科技可下移两条线，设下限防归零）。
     let liquidated: Position[] = [];
     let marginCall = false;
     const snap = this.snapshot(prices);
     if (this.positions.length > 0) {
-      if (snap.marginLevel < this.opts.liquidationRate) liquidated = this.liquidateAll(prices);
-      else if (snap.marginLevel < this.opts.maintenanceRate) marginCall = true;
+      const liq = Math.max(0.005, this.opts.liquidationRate - this.liquidationRelief);
+      const maint = Math.max(0.02, this.opts.maintenanceRate - this.maintenanceRelief);
+      if (snap.marginLevel < liq) liquidated = this.liquidateAll(prices);
+      else if (snap.marginLevel < maint) marginCall = true;
     }
 
     const final = this.snapshot(prices);

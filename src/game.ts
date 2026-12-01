@@ -69,7 +69,8 @@ export const NEWS_TITLES: readonly string[] = [
   '非农数据公布', '央行利率决议', '通胀数据超预期', '地缘突发消息', '就业数据公布',
 ];
 
-export type AbilityId = 'credibility' | 'loanLimit' | 'loanTerm' | 'interest' | 'tolerance';
+export type AbilityId = 'credibility' | 'loanLimit' | 'loanTerm' | 'interest' | 'tolerance'
+  | 'quant' | 'riskCtrl' | 'macro' | 'swapOpt' | 'leverageMastery';
 
 export interface Ability {
   id: AbilityId;
@@ -164,6 +165,12 @@ export const ABILITIES: readonly AbilityDef[] = [
   { id: 'loanTerm', title: '银行关系', desc: '还款期限 +1 天', baseCost: 400000, maxLevel: 7 },
   { id: 'interest', title: '议价技巧', desc: '贷款利率 -1 个百分点（最低 5%）', baseCost: 350000, maxLevel: 8 },
   { id: 'tolerance', title: '风险准备', desc: '破产容忍天数 +1', baseCost: 500000, maxLevel: 5 },
+  // ── 科技类 ──
+  { id: 'quant', title: '量化建模', desc: '买卖点差收窄 8%（每级，满级收窄四成）', baseCost: 250000, maxLevel: 5 },
+  { id: 'riskCtrl', title: '风控算法', desc: '追缴线 -0.5%、强平线 -0.2%（每级）', baseCost: 450000, maxLevel: 4 },
+  { id: 'macro', title: '宏观研究', desc: '走向预告出现概率 +1%（每级）', baseCost: 300000, maxLevel: 5 },
+  { id: 'swapOpt', title: '利息精算', desc: '隔夜利息支出 -10%（每级，收益方向不减）', baseCost: 200000, maxLevel: 5 },
+  { id: 'leverageMastery', title: '保证金效率', desc: '最大杠杆 +2 倍（每级）', baseCost: 600000, maxLevel: 5 },
 ];
 
 /** 银行事件的三种模板，触发时随机取一种。 */
@@ -212,6 +219,7 @@ export class Game {
     this.market = new Market(opts.seed);
     this.account = new Account(opts);
     this.chance = opts.eventChance;
+    this.applyTechBonus();
   }
 
   /** 随机源：优先注入的自定义函数（测试用），否则内置可存档 rng。 */
@@ -220,19 +228,22 @@ export class Game {
   }
 
   // ── 品种与价格 ──────────────────────────────────────────────────────────
-  /** 全品种价格视图。 */
+  /** 全品种价格视图。量化建模收窄点差（最低收到原始的四成）。 */
   prices(): Prices {
     const out: Prices = {};
+    const factor = Math.max(0.4, 1 - this.level('quant') * 0.08);
     for (const m of this.market.all()) {
-      out[m.def.id] = { mid: m.price, buy: m.buyPrice, sell: m.sellPrice };
+      const half = (m.def.spreadRate / 2) * factor;
+      out[m.def.id] = { mid: m.price, buy: m.price * (1 + half), sell: m.price * (1 - half) };
     }
     return out;
   }
 
-  /** 隔夜利息比例：每个品种的 swap 定义来自行情引擎。 */
+  /** 隔夜利息比例：每个品种的 swap 定义来自行情引擎。利息精算只减免支出方向。 */
   private swapFor = (symbol: string, side: Side): number => {
     const def = symbolDef(symbol);
-    return side === 'long' ? def.swapLong : def.swapShort;
+    const rate = side === 'long' ? def.swapLong : def.swapShort;
+    return rate < 0 ? rate * (1 - this.level('swapOpt') * 0.1) : rate;
   };
 
   // ── 能力派生值 ──────────────────────────────────────────────────────────
@@ -281,6 +292,13 @@ export class Game {
     return this.opts.bankruptDays + this.level('tolerance');
   }
 
+  /** 把科技类能力的等级换算成账户加成（杠杆上限、追缴/强平线）。 */
+  private applyTechBonus(): void {
+    this.account.leverageBonus = this.level('leverageMastery') * 2;
+    this.account.maintenanceRelief = this.level('riskCtrl') * 0.005;
+    this.account.liquidationRelief = this.level('riskCtrl') * 0.002;
+  }
+
   /** 学习一项能力：花钱升级，等级越高越贵。 */
   learn(id: AbilityId): { ok: boolean; level: number; cost: number; message: string } {
     const def = ABILITIES.find((a) => a.id === id);
@@ -292,6 +310,7 @@ export class Game {
     if (this.account.cash < cost) return { ok: false, level: lv, cost, message: `资金不足，需要 ${cost}。` };
     this.account.cash -= cost;
     this.abilities.set(id, lv + 1);
+    this.applyTechBonus();
     return { ok: true, level: lv + 1, cost, message: `${def.title}升到 ${lv + 1} 级，花费 ${cost}。` };
   }
 
@@ -370,9 +389,9 @@ export class Game {
   }
 
   // ── 事件 ────────────────────────────────────────────────────────────────
-  /** 走向预告：未触发则概率叠加，触发后回落。随机品种，预告未来 1-3 天方向。 */
+  /** 走向预告：未触发则概率叠加，触发后回落。随机品种，预告未来 1-3 天方向。宏观研究提高触发概率。 */
   private rollForecast(): Forecast | null {
-    if (this.rand() < this.chance) {
+    if (this.rand() < this.chance + this.level('macro') * 0.01) {
       this.chance = this.opts.eventChance;
     } else {
       this.chance = Math.min(1, this.chance + this.opts.eventStep);
@@ -621,6 +640,7 @@ export class Game {
     w.nextBankEventId = d.nextBankEventId;
     w.chance = d.chance;
     w.abilities = new Map(d.abilities);
+    g.applyTechBonus(); // 科技加成是派生值，读档后按等级重算
     w.forecasts = d.forecasts;
     w.bankEvents = d.bankEvents;
     w.newsList = d.newsList;

@@ -108,6 +108,45 @@ describe('Game 游戏状态机', () => {
     expect(r2.ok).toBe(false); // 只剩 10 万，下一级要 40 万
   });
 
+  it('量化建模收窄点差，满级收窄四成，中间价不变', () => {
+    const g = new Game(opts(), never);
+    const base = g.prices().usdjpy!;
+    const full = base.buy - base.sell;
+    g.account.cash = 50_000_000;
+    for (let i = 0; i < 5; i++) g.learn('quant');
+    const narrowed = g.prices().usdjpy!;
+    expect(narrowed.buy - narrowed.sell).toBeCloseTo(full * 0.6, 10);
+    expect(narrowed.mid).toBeCloseTo(base.mid, 10);
+  });
+
+  it('保证金效率提高杠杆上限（25 → 35），读档后仍生效', () => {
+    const g = new Game(opts(), never);
+    expect(() => g.open('usdjpy', 'long', 10, 26)).toThrow();
+    g.account.cash = 50_000_000;
+    for (let i = 0; i < 5; i++) g.learn('leverageMastery');
+    expect(g.account.maxLeverage).toBe(35);
+    expect(g.open('usdjpy', 'long', 10, 35)).toBeGreaterThan(0);
+    const g2 = Game.deserialize(g.serialize(), opts(), never);
+    expect(g2.account.maxLeverage).toBe(35);
+  });
+
+  it('利息精算只减免支出方向（负 swap），收益方向不动', () => {
+    const g = new Game(opts(), never);
+    g.account.cash = 50_000_000;
+    for (let i = 0; i < 2; i++) g.learn('swapOpt');
+    const swapFor = (g as unknown as { swapFor: (s: string, side: string) => number }).swapFor;
+    expect(swapFor.call(g, 'usdjpy', 'long')).toBeCloseTo(-0.0002 * 0.8, 12);
+    expect(swapFor.call(g, 'usdjpy', 'short')).toBeCloseTo(0.00008, 12);
+  });
+
+  it('风控算法下移追缴/强平线并设下限', () => {
+    const g = new Game(opts(), never);
+    g.account.cash = 50_000_000;
+    for (let i = 0; i < 4; i++) g.learn('riskCtrl');
+    expect(g.account.maintenanceRelief).toBeCloseTo(0.02, 10);
+    expect(g.account.liquidationRelief).toBeCloseTo(0.008, 10);
+  });
+
   it('走向预告：触发后预告未来 1-3 天，到期核对', () => {
     // rng 全 0：预告必触发、品种 usdjpy、跨度 1 天、准确（0 < 0.6）
     const g = new Game(opts({ eventChance: 1, bankEventChance: 0, newsChance: 0 }), () => 0);

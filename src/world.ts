@@ -143,7 +143,7 @@ export const KURUMI_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         action: { type: 'string', enum: ['quote', 'borrow', 'repay', 'learn', 'abilities'], description: 'The banking action.' },
         amount: { type: 'number', description: 'Loan amount, for quote or borrow.' },
-        ability: { type: 'string', enum: ['credibility', 'loanLimit', 'loanTerm', 'interest', 'tolerance'], description: 'Ability id, for learn.' },
+        ability: { type: 'string', enum: ['credibility', 'loanLimit', 'loanTerm', 'interest', 'tolerance', 'quant', 'riskCtrl', 'macro', 'swapOpt', 'leverageMastery'], description: 'Ability id, for learn.' },
       },
       required: ['action'],
     },
