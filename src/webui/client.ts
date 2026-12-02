@@ -361,7 +361,7 @@ function showRules(ctx: WebUiPanelContext): void {
     for (const line of sec.lines) card.append(el(ctx, 'div', 'kurumi-tut-line', line));
     box.append(card);
   }
-  ctx.ui.drawer('久留美 · 规则详情', box);
+  ctx.ui.drawer('久留美模拟器 · 规则详情', box);
 }
 
 export default {
@@ -460,7 +460,7 @@ export default {
           bar.replaceChildren();
           body.replaceChildren();
           const menu = el(ctx, 'div', 'kurumi-menu');
-          menu.append(el(ctx, 'div', 'kurumi-menu-title', '久留美'));
+          menu.append(el(ctx, 'div', 'kurumi-menu-title', '久留美模拟器'));
           menu.append(el(ctx, 'div', 'kurumi-menu-sub', 'FX 模拟交易 · 一切都是游戏内数字'));
           const btns = el(ctx, 'div', 'kurumi-menu-btns');
           btns.append(ctx.ui.button('放手一搏（开新游戏）', {
@@ -529,7 +529,7 @@ export default {
         // ── 游戏内顶栏 ────────────────────────────────────────────────────
         function buildBar(s: Snapshot): void {
           bar.replaceChildren();
-          const title = el(ctx, 'div', 'kurumi-title', '久留美 · FX 模拟交易');
+          const title = el(ctx, 'div', 'kurumi-title', '久留美模拟器 · FX 模拟交易');
           bar.append(title);
           const nav = el(ctx, 'div', 'kurumi-nav');
           const speedGroup = el(ctx, 'div', 'kurumi-speeds');
