@@ -34,7 +34,8 @@
         "displayName": "Kurumi Simulator",
         "description": "Can your AI actually trade? An offline FX simulator: 3 pairs with real spreads & swaps, long/short with leverage up to 200, limit/stop orders, partial closes; forecasts, bank events and news gaps; 10 learnable skills; survival mode with a rising tribute every 7 days — miss one and you are out. 1 autosave + 9 manual save slots. In-game numbers only, no real market, not investment advice. [README](https://github.com/Flerish/cortico-world-kurumi) Grp 1135333756"
       }
-    }
+    },
+    "icon": "assets/icon.png"
   },
   "files": [
     "src",
