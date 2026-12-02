@@ -2,7 +2,7 @@
   "name": "cortico-world-kurumi",
   "version": "0.5.0",
   "type": "module",
-  "description": "你的 AI 操盘手到底稳不稳?装上就知道了。本地 FX 模拟交易:三个货币对真实点差与隔夜利息,双向开仓、杠杆(上限 200)、限价/止损挂单、部分平仓;走向预告、银行事件、新闻跳空轮番上演;金融+科技十项能力可学;生存模式「洪福齐天」每 7 天上贡一期、逐期递增 40%,缴不上当场出局。1 个自动存档位 + 9 个手动存档位。所有数字都是游戏内的,不接真实市场、不用真钱、不构成投资建议。玩法与配置详见 [项目 README](https://github.com/Flerish/cortico-world-kurumi)。如有任何问题请加群1135333756反馈,您的反馈是我进步的方向。",
+  "description": "老实装扩展，很枯燥吧？——既然这个市场能让你亏掉 2000 万，那它就一定能帮你赚回来，久留美是这么信的，你呢？三个货币对任你做多做空，杠杆上限 200 倍，赢了加仓、亏了扛单，爆仓了重开一局就是；真实的点差与隔夜利息在悄悄啃你的净值，追缴线贴着后脑勺，新闻跳空专挑你扛单那一晚来。十项能力学满，从被割的韭菜炼成镰刀本刀；生存模式「洪福齐天」每 7 天催一次贡、账单逐期膨胀 40%，缴不上当场出局——它就是要让你在牌桌上多坐一会儿，因为你总觉得下一单能回本。1 个自动档 + 9 个手动档，每次空中飞人之后都能满血复活。所有数字都是游戏内的，不接真实市场、不用真钱、不构成投资建议；这是披着萌系皮的风险教育，玩归玩，别学久留美翻你爸的存折。玩法与配置详见 [项目 README](https://github.com/Flerish/cortico-world-kurumi)。如有任何问题请加群1135333756反馈，您的反馈是我进步的方向。",
   "license": "MIT",
   "keywords": [
     "cortico-world",
@@ -32,7 +32,7 @@
     "locales": {
       "en": {
         "displayName": "Kurumi Simulator",
-        "description": "Can your AI actually trade? An offline FX simulator: 3 pairs with real spreads & swaps, long/short with leverage up to 200, limit/stop orders, partial closes; forecasts, bank events and news gaps; 10 learnable skills; survival mode with a rising tribute every 7 days — miss one and you are out. 1 autosave + 9 manual save slots. In-game numbers only, no real market, not investment advice. [README](https://github.com/Flerish/cortico-world-kurumi) Grp 1135333756"
+        "description": "Plain saving is boring, isn’t it? If this market can lose you 20 million, it can win it back — so believes Kurumi, and soon, so will you. Three pairs, long/short, leverage up to 200x: add on wins, hold the bag on losses, blow up, restart. Real spreads and swaps quietly nibble your equity, margin calls breathe down your neck, and news gaps love the night you overstay. Master 10 skills to become the scythe, not the wheat; in survival mode a tribute lands every 7 days and grows 40% each round — miss one and you are out. 1 autosave + 9 manual slots: every fall is a fresh start. In-game numbers only, no real market, not investment advice. [README](https://github.com/Flerish/cortico-world-kurumi) Grp 1135333756"
       }
     },
     "icon": "assets/icon.png"
