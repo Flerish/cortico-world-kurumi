@@ -4,7 +4,7 @@ import { KURUMI_TOOL_DECLS, KurumiWorld } from './world.ts';
 
 export const KURUMI: WorldDefinition<KurumiConfigSection> = {
   id: 'kurumi',
-  label: '久留美 · FX 模拟交易',
+  label: '久留美模拟器',
   defaults: () => ({ ...KURUMI_DEFAULTS }),
   // `ctx.cfg` 是 `worlds.kurumi` 的活引用:热改的键现读即生效。
   create: (ctx) => new KurumiWorld({ cfg: ctx.cfg, timezone: ctx.timezone, dataDir: ctx.dataDir }),
@@ -20,7 +20,7 @@ export const KURUMI: WorldDefinition<KurumiConfigSection> = {
       kurumi_bank: { zh: '银行:贷款报价、借款、还款、学习提升能力。', en: 'Bank: quote or take a loan, repay, or learn an ability.' },
       kurumi_forecast: { zh: '读事件预告与待落地新闻(方向未知)。', en: 'Read event forecasts and pending news (direction unknown).' },
       kurumi_goal: { zh: '通关后选择结束游戏或继续玩。', en: 'After winning, finish the game or keep playing.' },
-      kurumi_game: { zh: '会话管理:查状态、存档、读档、新开局(按玩家指示)。', en: 'Session: status, save, load, or start a new game (on request).' },
+      kurumi_game: { zh: '会话管理:查状态、存档(0 自动档按间隔覆盖,1-9 手动位保存了才作数)、读档、新开局(standard 冲目标 / survival 洪福齐天,按玩家指示)。', en: 'Session: status, save (slot 0 autosave on interval; manual slots 1-9 count only when saved), load, or start a new game (standard or survival mode, on request).' },
     }),
     events: [
       { type: 'kurumi.started', description: { zh: '模拟交易挂载,提示开局或读档。', en: 'Simulation mounted; start a new game or load a save.' } },

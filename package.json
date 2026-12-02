@@ -2,14 +2,17 @@
   "name": "cortico-world-kurumi",
   "version": "0.5.0",
   "type": "module",
-  "description": "本地 FX 模拟交易：用虚拟资金看盘、开仓、加杠杆，盯住保证金率，赚到目标即通关。纯游戏内数字，不接真实市场。",
+  "description": "你的 AI 操盘手到底稳不稳?装上就知道了。本地 FX 模拟交易:三个货币对真实点差与隔夜利息,双向开仓、杠杆(上限 200)、限价/止损挂单、部分平仓;走向预告、银行事件、新闻跳空轮番上演;金融+科技十项能力可学;生存模式「洪福齐天」每 7 天上贡一期、逐期递增 40%,缴不上当场出局。1 个自动存档位 + 9 个手动存档位。所有数字都是游戏内的,不接真实市场、不用真钱、不构成投资建议。玩法与配置详见 [项目 README](https://github.com/Flerish/cortico-world-kurumi)。如有任何问题请加群1135333756反馈,您的反馈是我进步的方向。",
   "license": "MIT",
   "keywords": [
     "cortico-world",
     "cortico",
     "fx",
+    "forex",
     "trading",
-    "simulation"
+    "simulation",
+    "game",
+    "local"
   ],
   "engines": {
     "node": ">=22"
@@ -19,12 +22,19 @@
   "cortico": {
     "kind": "world",
     "api": 6,
-    "displayName": "久留美 · FX 模拟交易",
+    "displayName": "久留美模拟器",
     "tags": [
-      "game"
+      "game",
+      "local"
     ],
     "webUiClient": "dist/webui.js",
-    "describe": "describe.json"
+    "describe": "describe.json",
+    "locales": {
+      "en": {
+        "displayName": "Kurumi Simulator",
+        "description": "Can your AI actually trade? An offline FX simulator: 3 pairs with real spreads & swaps, long/short with leverage up to 200, limit/stop orders, partial closes; forecasts, bank events and news gaps; 10 learnable skills; survival mode with a rising tribute every 7 days — miss one and you are out. 1 autosave + 9 manual save slots. In-game numbers only, no real market, not investment advice. [README](https://github.com/Flerish/cortico-world-kurumi) Grp 1135333756"
+      }
+    }
   },
   "files": [
     "src",

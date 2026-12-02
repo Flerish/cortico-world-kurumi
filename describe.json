@@ -261,7 +261,12 @@
               "loanLimit",
               "loanTerm",
               "interest",
-              "tolerance"
+              "tolerance",
+              "quant",
+              "riskCtrl",
+              "macro",
+              "swapOpt",
+              "leverageMastery"
             ],
             "description": "Ability id, for learn."
           }
@@ -325,7 +330,7 @@
     },
     {
       "name": "kurumi_game",
-      "description": "Game session: read status, save, load the save, or start a new game (only on request).",
+      "description": "Game session: read status, save, load a slot, or start a new game (only on request). Autosave slot 0 is written every N days (configurable); manual slots 1-9 only count when saved explicitly.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -339,6 +344,18 @@
               "new"
             ],
             "description": "The session action."
+          },
+          "slot": {
+            "type": "number",
+            "description": "0 = autosave slot (load only), 1-9 = manual slots. For save omit to use the bound slot or first empty; for load omit to pick the first used slot."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "survival"
+            ],
+            "description": "Game mode, for new. standard = chase the target; survival (洪福齐天) = pay a growing tribute every 7 days or lose."
           }
         },
         "required": [
@@ -349,8 +366,8 @@
         "write"
       ],
       "summary": {
-        "zh": "会话管理:查状态、存档、读档、新开局(按玩家指示)。",
-        "en": "Session: status, save, load, or start a new game (on request)."
+        "zh": "会话管理:查状态、存档(0 自动档按间隔覆盖,1-9 手动位保存了才作数)、读档、新开局(standard 冲目标 / survival 洪福齐天,按玩家指示)。",
+        "en": "Session: status, save (slot 0 autosave on interval; manual slots 1-9 count only when saved), load, or start a new game (standard or survival mode, on request)."
       }
     }
   ],
