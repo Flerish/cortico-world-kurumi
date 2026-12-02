@@ -32,7 +32,7 @@
     "locales": {
       "en": {
         "displayName": "Kurumi Simulator",
-        "description": "Plain saving is boring, isn’t it? If this market can lose you 20 million, it can win it back — so believes Kurumi, and soon, so will you. Three pairs, 200x leverage: add on wins, hold the bag on losses, blow up, restart. Real spreads and swaps nibble your equity; news gaps love the night you overstay. Master 10 skills to become the scythe, not the wheat; in survival mode a tribute lands every 7 days, grows 40% each round — miss one and you are out. 1 autosave + 9 manual slots: every fall is a fresh start. In-game numbers only, no real market, not investment advice. [README](https://github.com/Flerish/cortico-world-kurumi)"
+        "description": "Plain saving is boring, isn’t it? If this market can lose you 20 million, it can win it back — so believes Kurumi. Three pairs, 200x leverage: add on wins, hold the bag on losses, blow up, restart. Real spreads, swaps and news gaps nibble your equity. Master 10 skills to become the scythe; survival mode grows a tribute 40% every 7 days — miss one, you are out. In-game numbers, no real money. [README](https://github.com/Flerish/cortico-world-kurumi)"
       }
     },
     "icon": "assets/icon.png"
